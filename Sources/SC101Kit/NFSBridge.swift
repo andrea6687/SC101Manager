@@ -144,11 +144,12 @@ public final class NFSBridge: @unchecked Sendable {
                 message += body
             }
             // Requests run concurrently (the NFS client pipelines reads); replies are tagged by xid.
+            let request = message
             ioSlots.wait()
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 defer { ioSlots.signal(); group.leave() }
-                guard let reply = handle(message) else { return }
+                guard let reply = handle(request) else { return }
                 var out = [UInt8]()
                 out.reserveCapacity(reply.count + 4)
                 let mark = UInt32(reply.count) | 0x8000_0000

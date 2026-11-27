@@ -17,7 +17,7 @@ swift test                                # offline tests only
 SC101_LIVE=1 swift test                   # + device tests (writes ONLY to the test volume IP)
 ```
 
-Live tests read/write only `SC101_TEST_VOL_IP` (default 192.0.2.174). The create-volume test also
+Live tests (`SC101_LIVE=1`) write only to a 1 GiB volume labelled `test` (`SC101_TEST_VOL_LABEL`), found by name; without one they are skipped. The create-volume test also
 needs `SC101_ALLOW_CREATE=1`. Delete: see below.
 
 ## Facts measured on the real device (2026-11-27, Wi-Fi, en1)

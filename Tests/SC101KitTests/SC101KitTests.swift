@@ -24,6 +24,38 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(b[27], 0)
     }
 
+    func testIPv4Conversion() {
+        XCTAssertEqual(ipv4ToUInt32("192.0.2.73"), 0xC000_0249)
+        XCTAssertEqual(uint32ToIPv4(0xC000_0249), "192.0.2.73")
+        XCTAssertNil(ipv4ToUInt32("192.0.2"))
+        XCTAssertNil(ipv4ToUInt32("192.0.2.256"))
+        XCTAssertNil(ipv4ToUInt32("a.b.c.d"))
+    }
+
+    func testU48BigEndian() {
+        XCTAssertEqual(u48([0xff, 0, 0, 0, 1, 0, 2], 1), 0x0000_0001_0002)
+        XCTAssertEqual(u48([0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc], 0), 0x1234_5678_9abc)
+    }
+
+    func testLabelStringBothEncodings() {
+        // UTF-16LE "128gb" + NUL, as the device stores labels written by the Netgear tool.
+        let utf16: [UInt8] = [0x31, 0, 0x32, 0, 0x38, 0, 0x67, 0, 0x62, 0, 0, 0, 0x41, 0]
+        XCTAssertEqual(labelString(utf16, 0..<utf16.count), "128gb")
+        // Plain Latin-1 "test" + NUL + garbage.
+        let latin: [UInt8] = [0x74, 0x65, 0x73, 0x74, 0, 0x58, 0x58]
+        XCTAssertEqual(labelString(latin, 0..<latin.count), "test")
+        XCTAssertEqual(labelString([0, 0, 0, 0], 0..<4), "")
+    }
+
+    func testChunkingEdgeCases() {
+        XCTAssertTrue(splitIntoPowerOfTwoChunks(start: 0, count: 0, maxSectors: 8).isEmpty)
+        XCTAssertEqual(splitIntoPowerOfTwoChunks(start: 5, count: 1, maxSectors: 8).map(\.sectors), [1])
+        let big = splitIntoPowerOfTwoChunks(start: 0, count: 1000, maxSectors: 128)
+        XCTAssertEqual(big.reduce(0) { $0 + $1.sectors }, 1000)
+        XCTAssertTrue(big.allSatisfy { $0.sectors <= 128 && $0.sectors & ($0.sectors - 1) == 0 })
+        for (a, b) in zip(big, big.dropFirst()) { XCTAssertEqual(a.sector + a.sectors, b.sector) }
+    }
+
     func testChunking() {
         let c = splitIntoPowerOfTwoChunks(start: 10, count: 21, maxSectors: 8)
         XCTAssertEqual(c.map(\.sectors), [8, 8, 4, 1])
@@ -32,13 +64,18 @@ final class WireTests: XCTestCase {
 }
 
 /// Live tests against the real device. Run with SC101_LIVE=1.
-/// Write tests touch ONLY the test volume (SC101_TEST_VOL_IP, default 192.0.2.174).
+/// Write tests touch ONLY a 1 GiB volume labelled "test" (SC101_TEST_VOL_LABEL), found by name at run time,
+/// never by a fixed IP (a deleted volume's IP can be reused by another volume). No such volume = skipped.
 final class LiveTests: XCTestCase {
     let root = ProcessInfo.processInfo.environment["SC101_ROOT_IP"] ?? "192.0.2.73"
-    let vol = ProcessInfo.processInfo.environment["SC101_TEST_VOL_IP"] ?? "192.0.2.174"
+    var vol = ""
 
     override func setUpWithError() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SC101_LIVE"] == "1", "set SC101_LIVE=1 for device tests")
+        let label = ProcessInfo.processInfo.environment["SC101_TEST_VOL_LABEL"] ?? "test"
+        let match = try SC101Client().listVolumes(rootIP: root).first { $0.info.label == label && $0.info.sizeBytes == 1 << 30 }
+        guard let ip = match?.ip else { throw XCTSkip("no 1 GiB volume labelled '\(label)' on the device") }
+        vol = ip
     }
 
     func testDiskInfo() throws {
