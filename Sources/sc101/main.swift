@@ -12,7 +12,7 @@ func printUsage() {
       sc101 serve VOLUME [PORT]            NFS bridge only (VOLUME = label or IP)
       sc101 mount VOLUME [--format LABEL]  mount as a disk until Ctrl-C (--format ERASES the volume)
 
-    INTERFACE defaults to en1. VOLUME_IP is a volume's own resolved IP (see 'sc101 info').
+    INTERFACE defaults to auto (the one an SC101 answers on). VOLUME_IP is a volume's own resolved IP (see 'sc101 info').
     """)
 }
 
@@ -29,7 +29,7 @@ let cmd = args[1]
 do {
     switch cmd {
     case "list":
-        let iface = args.count > 2 ? args[2] : "en1"
+        let iface = SC101Client.interface(for: args.count > 2 ? args[2] : nil)
         let client = SC101Client(interfaceName: iface)
         let roots = try client.discover()
         if roots.isEmpty {
@@ -52,7 +52,7 @@ do {
             rootIP = maybe
             rest.removeFirst()
         }
-        let iface = rest.first ?? "en1"
+        let iface = SC101Client.interface(for: rest.first)
         let client = SC101Client(interfaceName: iface)
         let ip: String
         if let r = rootIP {
@@ -81,7 +81,7 @@ do {
         let rootIP = args[2]
         let name = args[3]
         guard let sizeMB = Int(args[4]) else { printUsage(); exit(1) }
-        let iface = args.count > 5 ? args[5] : "en1"
+        let iface = SC101Client.interface(for: args.count > 5 ? args[5] : nil)
         let client = SC101Client(interfaceName: iface)
         print("creating volume '\(name)' (\(sizeMB) MB requested, rounded to a power of two) on \(rootIP) ...")
         let id = try client.createVolume(rootIP: rootIP, name: name, sizeMB: sizeMB)
@@ -93,7 +93,7 @@ do {
         guard args.count >= 3, ProcessInfo.processInfo.environment["SC101_ALLOW_DELETE"] == "1" else {
             print("usage: SC101_ALLOW_DELETE=1 sc101 delete VOLUME_IP [iface]"); exit(1)
         }
-        let client = SC101Client(interfaceName: args.count > 3 ? args[3] : "en1")
+        let client = SC101Client(interfaceName: SC101Client.interface(for: args.count > 3 ? args[3] : nil))
         try client.deleteVolume(volumeIP: args[2])
         print("volume \(args[2]) deleted")
 
@@ -101,7 +101,7 @@ do {
         guard args.count >= 5 else { printUsage(); exit(1) }
         let volIP = args[2]
         guard let sector = UInt64(args[3]), let count = UInt64(args[4]) else { printUsage(); exit(1) }
-        let iface = args.count > 5 ? args[5] : "en1"
+        let iface = SC101Client.interface(for: args.count > 5 ? args[5] : nil)
         let client = SC101Client(interfaceName: iface)
         let data = try client.readSectors(volumeIP: volIP, startSector: sector, sectorCount: count)
         FileHandle.standardOutput.write(data)
@@ -110,7 +110,7 @@ do {
         guard args.count >= 3 else { printUsage(); exit(1) }
         let volIP = args[2]
         let sizeMB = args.count > 3 ? (Int(args[3]) ?? 16) : 16
-        let iface = args.count > 4 ? args[4] : "en1"
+        let iface = SC101Client.interface(for: args.count > 4 ? args[4] : nil)
         let client = SC101Client(interfaceName: iface)
         let sectors = UInt64(sizeMB) * 1024 * 1024 / 512
         FileHandle.standardError.write("reading \(sizeMB) MB (\(sectors) sectors) from \(volIP) ...\n".data(using: .utf8)!)
@@ -125,7 +125,7 @@ do {
 
     case "serve", "mount":
         guard args.count >= 3 else { printUsage(); exit(1) }
-        let client = SC101Client(interfaceName: ProcessInfo.processInfo.environment["SC101_IF"] ?? "en1")
+        let client = SC101Client(interfaceName: SC101Client.interface(for: ProcessInfo.processInfo.environment["SC101_IF"]))
         let m = try SC101Mounter.find(args[2], client: client)
         m.bridge.onError = { FileHandle.standardError.write("I/O error: \($0)\n".data(using: .utf8)!) }
         if cmd == "serve" {

@@ -11,7 +11,7 @@ public final class SC101Client: @unchecked Sendable {
     private var seqCounter: UInt16
     private let seqLock = NSLock()
 
-    public init(interfaceName: String = "en1") {
+    public init(interfaceName: String = SC101Client.primaryInterface() ?? "en0") {
         self.interfaceName = interfaceName
         self.seqCounter = UInt16.random(in: 1...0x7ffe)
     }

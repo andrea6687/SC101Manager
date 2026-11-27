@@ -10,7 +10,7 @@ re-implemented from the protocol notes (SC101_PROTOCOL.md); no sc101-nbd code is
 
 ```sh
 swift build -c release
-.build/release/sc101 info                 # interface defaults to en1
+.build/release/sc101 info                 # interface: auto (the one an SC101 answers on); pass e.g. en0 to force one
 .build/release/sc101 bench 192.0.2.174 64
 swift run -c release SC101ManagerApp
 swift test                                # offline tests only

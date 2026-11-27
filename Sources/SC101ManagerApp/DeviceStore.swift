@@ -9,7 +9,7 @@ final class DeviceStore: ObservableObject {
     @Published var mounted: [String: [String]] = [:]
     @Published var busy: Set<String> = []
     private var mounters: [String: SC101Mounter] = [:]
-    @Published var interfaceName = "en1"
+    @Published var interfaceName = ProcessInfo.processInfo.environment["SC101_IF"] ?? SC101Client.primaryInterface() ?? "en0"
     @Published var rootIP: String?
     @Published var disk: SC101Client.DiskInfo?
     @Published var volumes: [(info: SC101Client.VolumeInfo, ip: String?)] = []
@@ -22,8 +22,8 @@ final class DeviceStore: ObservableObject {
     func refresh() {
         guard !isLoading else { return }
         isLoading = true
-        statusMessage = "Ricerca SC101 su \(interfaceName)…"
-        let client = self.client
+        statusMessage = "Ricerca SC101 sulla rete locale…"
+        var client = self.client
         Task.detached {
             do {
                 // Right after launch macOS may still be checking the Local Network permission and the
@@ -33,7 +33,14 @@ final class DeviceStore: ObservableObject {
                     do { roots = try client.discover(); break }
                     catch where attempt < 4 && "\(error)".contains("No route to host") {
                         try await Task.sleep(nanoseconds: 1_500_000_000)
+                    } catch {
+                        break // e.g. "Network is unreachable": this interface is down, try the others below
                     }
+                }
+                // Nothing on the usual interface (another Mac, Ethernet vs Wi-Fi): try every LAN interface.
+                if roots.isEmpty, let found = SC101Client.detect() {
+                    client = found.client
+                    roots = found.roots
                 }
                 guard let root = roots.first else {
                     await self.handleNotFound()
@@ -48,14 +55,15 @@ final class DeviceStore: ObservableObject {
                         vols.append((v, ip))
                     }
                 }
-                await self.apply(rootIP: root.ip, disk: disk, volumes: vols)
+                await self.apply(rootIP: root.ip, disk: disk, volumes: vols, interfaceName: client.interfaceName)
             } catch {
                 await self.handleError(error)
             }
         }
     }
 
-    private func apply(rootIP: String, disk: SC101Client.DiskInfo, volumes: [(SC101Client.VolumeInfo, String?)]) {
+    private func apply(rootIP: String, disk: SC101Client.DiskInfo, volumes: [(SC101Client.VolumeInfo, String?)], interfaceName: String) {
+        self.interfaceName = interfaceName
         self.rootIP = rootIP
         self.disk = disk
         self.volumes = volumes
@@ -64,7 +72,7 @@ final class DeviceStore: ObservableObject {
     }
 
     private func handleNotFound() {
-        statusMessage = "Nessun SC101 ha risposto sull'interfaccia \(interfaceName)."
+        statusMessage = "Nessun SC101 ha risposto su nessuna rete (\(SC101Client.lanInterfaces().joined(separator: ", ")))."
         isLoading = false
     }
 
