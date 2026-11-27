@@ -79,6 +79,17 @@ public final class SC101Mounter: @unchecked Sendable {
         unmountEFI()
     }
 
+    /// Renames the file system mounted at `mountPoint` (the name Finder shows). The SC101's own
+    /// volume label is not touched: no rename command is known for the device.
+    public func rename(mountPoint: String, to newName: String) throws {
+        guard disk != nil else { throw SC101Error.invalidArgument("not attached") }
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !name.contains("/"), !name.contains(":") else {
+            throw SC101Error.invalidArgument("invalid name '\(newName)'")
+        }
+        try Self.run("/usr/sbin/diskutil", ["rename", mountPoint, name])
+    }
+
     /// `diskutil mountDisk` also mounts the empty GPT "EFI" system partition, which would show up in Finder.
     func unmountEFI() {
         guard let disk, let out = try? Self.run("/usr/sbin/diskutil", ["list", "-plist", disk]),

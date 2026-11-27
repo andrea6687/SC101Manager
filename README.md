@@ -45,6 +45,12 @@ sent to the **volume's own IP**, UDP 20001. Success: reply `0x04` whose IP at of
 CLI: `SC101_ALLOW_DELETE=1 sc101 delete VOLUME_IP`. The device acked at once and the space was freed.
 App: an **Elimina…** button (with confirmation) appears next to each volume that is not mounted.
 
+## App: menu bar, auto-mount, rename
+
+- **Menu bar icon** (drive; with a check mark when a disk is mounted): lists the volumes with Monta / Apri nel Finder / Espelli, plus Aggiorna, Apri SC101 Manager and Esci. Closing the window no longer quits the app, so mounted disks stay mounted; only Esci (or Cmd-Q) ejects them.
+- **Monta all'apertura**: a checkbox per volume, saved in `UserDefaults` (`autoMountVolumeIDs`, volume ids). On launch the app finds the SC101 and mounts those volumes, once per launch (a manual Espelli is not undone by Aggiorna).
+- **Rinomina…** (mounted volumes): renames the file system with `diskutil rename`, i.e. the name in Finder and `/Volumes`. The SC101's own volume label is unchanged: no rename command is known for the device, and rewriting the volume table blind could damage the other volumes.
+
 ## App icon
 `Icon/make_icon.swift` draws `Icon/icon_1024.png`; `Icon/AppIcon.icns` is built from it with `sips` + `iconutil`
 and copied to `SC101 Manager.app/Contents/Resources/` (Info.plist: `CFBundleIconFile = AppIcon`).

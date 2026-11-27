@@ -17,6 +17,19 @@ final class DeviceStore: ObservableObject {
     @Published var statusMessage = "Cerca il dispositivo sulla rete locale…"
     @Published var isCreating = false
 
+    /// Volumes (by volume id) mounted on their own when the app finds the SC101. Saved across launches.
+    @Published private(set) var autoMount: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "autoMountVolumeIDs") ?? [])
+    /// Volumes already auto-mounted this launch, so a manual Espelli is not undone by the next Aggiorna.
+    private var autoMountTried: Set<String> = []
+
+    func setAutoMount(_ on: Bool, for v: SC101Client.VolumeInfo) {
+        if on { autoMount.insert(v.volumeID) } else { autoMount.remove(v.volumeID) }
+        UserDefaults.standard.set(Array(autoMount).sorted(), forKey: "autoMountVolumeIDs")
+    }
+
+    /// Mounted volumes that are ready to use.
+    var mountedCount: Int { mounted.values.filter { !$0.isEmpty }.count }
+
     private var client: SC101Client { SC101Client(interfaceName: interfaceName) }
 
     func refresh() {
@@ -69,6 +82,10 @@ final class DeviceStore: ObservableObject {
         self.volumes = volumes
         self.statusMessage = "Aggiornato."
         self.isLoading = false
+        for (v, ip) in volumes where autoMount.contains(v.volumeID) && !autoMountTried.contains(v.volumeID) {
+            autoMountTried.insert(v.volumeID)
+            if let ip, mounters[v.volumeID] == nil { mount(v, ip: ip) }
+        }
     }
 
     private func handleNotFound() {
@@ -165,6 +182,29 @@ final class DeviceStore: ObservableObject {
                 self.mounted[v.volumeID] = nil
                 self.busy.remove(v.volumeID)
                 self.statusMessage = "'\(v.label)' espulso."
+            }
+        }
+    }
+
+    /// Renames the mounted file system (the name shown in Finder and in /Volumes).
+    func rename(_ v: SC101Client.VolumeInfo, to newName: String) {
+        guard let m = mounters[v.volumeID], let point = mounted[v.volumeID]?.first, !busy.contains(v.volumeID) else { return }
+        busy.insert(v.volumeID)
+        statusMessage = "Rinomina di '\(v.label)'…"
+        Task.detached {
+            do {
+                try m.rename(mountPoint: point, to: newName)
+                let points = m.mountPoints()
+                await MainActor.run {
+                    self.mounted[v.volumeID] = points
+                    self.busy.remove(v.volumeID)
+                    self.statusMessage = "Disco rinominato: ora è \(points.first ?? newName)."
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy.remove(v.volumeID)
+                    self.statusMessage = "Rinomina non riuscita: \(error)"
+                }
             }
         }
     }

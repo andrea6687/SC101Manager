@@ -7,6 +7,7 @@ struct ContentView: View {
     @State private var formatTarget: SC101Client.VolumeInfo?
     @State private var deleteTarget: (info: SC101Client.VolumeInfo, ip: String)?
     @State private var showCreateSheet = false
+    @State private var renameTarget: SC101Client.VolumeInfo?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -56,6 +57,12 @@ struct ContentView: View {
                                         if let points = store.mounted[entry.info.volumeID], let p = points.first {
                                             Text("Montato in \(p)").font(.caption).foregroundStyle(.green)
                                         }
+                                        Toggle("Monta all'apertura", isOn: Binding(
+                                            get: { store.autoMount.contains(entry.info.volumeID) },
+                                            set: { store.setAutoMount($0, for: entry.info) }
+                                        ))
+                                        .toggleStyle(.checkbox)
+                                        .font(.caption)
                                     }
                                     Spacer()
                                     volumeButtons(entry.info, ip: entry.ip)
@@ -109,6 +116,12 @@ struct ContentView: View {
         } message: {
             Text("Il volume viene rimosso dall'SC101 e tutti i suoi dati vanno persi. Non si può annullare.")
         }
+        .sheet(item: Binding(get: { renameTarget.map(RenameItem.init) }, set: { renameTarget = $0?.info })) { item in
+            let current = store.mounted[item.info.volumeID]?.first.map { ($0 as NSString).lastPathComponent } ?? item.info.label
+            RenameSheet(currentName: current) { newName in
+                store.rename(item.info, to: newName)
+            }
+        }
         .sheet(isPresented: $showCreateSheet) {
             CreateVolumeSheet(isPresented: $showCreateSheet, freeMB: Int((store.disk?.freeBytes ?? 0) / 1_048_576)) { name, sizeMB in
                 store.createVolume(name: name, sizeMB: sizeMB)
@@ -126,6 +139,7 @@ extension ContentView {
             HStack(spacing: 6) {
                 if let p = points.first {
                     Button("Apri") { NSWorkspace.shared.open(URL(fileURLWithPath: p)) }
+                    Button("Rinomina…") { renameTarget = v }
                 } else {
                     Button("Inizializza…") { formatTarget = v }
                 }
@@ -139,6 +153,45 @@ extension ContentView {
                     .disabled(ip == nil)
             }
         }
+    }
+}
+
+struct RenameItem: Identifiable {
+    let info: SC101Client.VolumeInfo
+    var id: String { info.volumeID }
+}
+
+struct RenameSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let currentName: String
+    var onRename: (String) -> Void
+    @State private var name = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Rinomina disco").font(.headline)
+            TextField("Nuovo nome", text: $name)
+            Text("Cambia il nome che vedi nel Finder. Il nome del volume sull'SC101 resta uguale.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }
+                Button("Rinomina") {
+                    onRename(name.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+                .disabled(!isValid)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 320)
+        .onAppear { name = currentName }
+    }
+
+    private var isValid: Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !n.isEmpty && n != currentName && !n.contains("/") && !n.contains(":")
     }
 }
 
