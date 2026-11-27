@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem / Problema di sicurezza
+    url: https://github.com/andrea6687/SC101Manager/security/advisories/new
+    about: Report it privately, please. / Segnalalo in privato, per favore.

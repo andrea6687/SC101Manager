@@ -1,3 +1,29 @@
+# Build output
 .build/
 .swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Local agent and editor state
+.cursor/
+.mcp.json
+mcp.json
+
+# Keys, certificates, and credentials
+*.pem
+*.p8
+*.p12
+*.key
+*.mobileprovision
+id_rsa
+id_ed25519
+.netrc
+credentials.json
+
+# macOS
 .DS_Store

@@ -1,0 +1,50 @@
+name: Bug report / Segnala un problema
+description: Something doesn't work as expected. / Qualcosa non funziona come previsto.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please remove anything private from the output before posting.
+        Grazie per la segnalazione! Togli eventuali dati privati dall'output prima di pubblicarlo.
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac / Versione di macOS e Mac
+      placeholder: "e.g. macOS 26.1, MacBook Air M2"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and firmware / Dispositivo e firmware
+      description: "`sc101 info` shows the firmware. / `sc101 info` mostra il firmware."
+      placeholder: "e.g. SC101, firmware 4.23.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Connection / Collegamento
+      options:
+        - Wi-Fi
+        - Ethernet
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did / Cosa hai fatto
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output of `sc101 info` or the app's status line / Output di `sc101 info` o riga di stato dell'app
+      render: shell
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what you expected / Cosa è successo e cosa ti aspettavi
+    validations:
+      required: true
