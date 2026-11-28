@@ -11,9 +11,16 @@ public final class SC101Mounter: @unchecked Sendable {
     /// Attach the disk read-only (the volume has a write password that was not given).
     public let readOnly: Bool
 
-    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, name: String,
+    public convenience init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, name: String,
+                            readPassword: String = "", writePassword: String = "", readOnly: Bool = false) {
+        self.init(client: client, segments: [SC101Segment(ip: volumeIP, sizeBytes: sizeBytes)], name: name,
+                  readPassword: readPassword, writePassword: writePassword, readOnly: readOnly)
+    }
+
+    /// Mounts a volume made of several pieces (spanned and/or mirrored).
+    public init(client: SC101Client, segments: [SC101Segment], name: String,
                 readPassword: String = "", writePassword: String = "", readOnly: Bool = false) {
-        bridge = NFSBridge(client: client, volumeIP: volumeIP, sizeBytes: sizeBytes,
+        bridge = NFSBridge(client: client, segments: segments,
                            readPassword: readPassword, writePassword: writePassword)
         self.readOnly = readOnly
         self.name = name
@@ -26,23 +33,29 @@ public final class SC101Mounter: @unchecked Sendable {
     public static func find(_ nameOrIP: String, client: SC101Client, readPassword: String = "", writePassword: String = "",
                             readOnly: Bool = false) throws -> SC101Mounter {
         guard let root = try client.discover().first else { throw SC101Error.notFound("no SC101 on \(client.interfaceName)") }
-        for (v, ip) in try client.listVolumes(rootIP: root.ip) where v.label == nameOrIP || ip == nameOrIP {
-            guard let ip else { throw SC101Error.notFound("volume \(v.label) did not resolve") }
-            return SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label,
+        for v in try client.listLogicalVolumes(rootIP: root.ip) where v.label == nameOrIP || v.ip == nameOrIP {
+            guard let segments = v.segments else { throw SC101Error.notFound("volume \(v.label): some pieces did not resolve") }
+            return SC101Mounter(client: client, segments: segments, name: v.label,
                                 readPassword: readPassword, writePassword: writePassword, readOnly: readOnly)
         }
         throw SC101Error.notFound("volume \(nameOrIP)")
     }
 
     @discardableResult
-    static func run(_ tool: String, _ args: [String]) throws -> String {
+    static func run(_ tool: String, _ args: [String], input: String? = nil) throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = args
         let out = Pipe()
         p.standardOutput = out
         p.standardError = out
+        let inPipe = input.map { _ in Pipe() }
+        if let inPipe { p.standardInput = inPipe }
         try p.run()
+        if let inPipe, let input {
+            inPipe.fileHandleForWriting.write(Data(input.utf8))
+            try? inPipe.fileHandleForWriting.close()
+        }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         let text = String(decoding: data, as: UTF8.self)
@@ -54,9 +67,15 @@ public final class SC101Mounter: @unchecked Sendable {
 
     /// Starts the bridge, mounts it and attaches the image. Returns the disk identifier (e.g. "disk7").
     @discardableResult
-    public func mount() throws -> String {
+    public func mount(relocatingGPT: Bool = false) throws -> String {
         try bridge.start()
         do {
+            if relocatingGPT && !readOnly {
+                let b = bridge
+                try SC101GPT.relocateBackup(totalSectors: b.sizeBytes / 512,
+                                            read: { try b.readBytes(offset: $0 * 512, length: $1 * 512) },
+                                            write: { try b.writeBytes(offset: $0 * 512, data: $1[...]) })
+            }
             try FileManager.default.createDirectory(at: nfsDir, withIntermediateDirectories: true)
             _ = try? Self.run("/sbin/umount", ["-f", nfsDir.path]) // stale mount from a crash
             let p = bridge.port
@@ -94,6 +113,26 @@ public final class SC101Mounter: @unchecked Sendable {
             throw SC101Error.invalidArgument("invalid name '\(newName)'")
         }
         try Self.run("/usr/sbin/diskutil", ["rename", mountPoint, name])
+    }
+
+    /// After "add capacity": grows the last partition on the attached disk (and its file system) to
+    /// fill the new space, with `diskutil resizeVolume … R`. Data is kept. Mount with
+    /// `mount(relocatingGPT: true)` first, so the partition map already reaches the new end.
+    public func growFileSystem() throws {
+        guard let disk, let out = try? Self.run("/usr/sbin/diskutil", ["list", "-plist", disk]),
+              let plist = try? PropertyListSerialization.propertyList(from: Data(out.utf8), format: nil) as? [String: Any],
+              let all = plist["AllDisksAndPartitions"] as? [[String: Any]],
+              let parts = all.first?["Partitions"] as? [[String: Any]],
+              let last = parts.last(where: { $0["Content"] as? String != "EFI" })?["DeviceIdentifier"] as? String,
+              let info = try? Self.run("/usr/sbin/diskutil", ["info", "-plist", last]),
+              let p = try? PropertyListSerialization.propertyList(from: Data(info.utf8), format: nil) as? [String: Any],
+              let offset = (p["PartitionMapPartitionOffset"] as? NSNumber)?.uint64Value
+        else { throw SC101Error.invalidArgument("no partition to grow on the volume (format it first)") }
+        // "R" (fill) stops short on small disks, so ask for the exact size up to the backup GPT
+        // (last 33 sectors), in whole MB as diskutil counts them (10^6 bytes).
+        let room = bridge.sizeBytes - 33 * 512 - offset
+        try Self.run("/usr/sbin/diskutil", ["resizeVolume", last, "\(room / 1_000_000)M"])
+        unmountEFI()
     }
 
     /// `diskutil mountDisk` also mounts the empty GPT "EFI" system partition, which would show up in Finder.

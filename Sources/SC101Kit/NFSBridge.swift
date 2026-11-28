@@ -51,7 +51,9 @@ struct XDRReader {
 
 public final class NFSBridge: @unchecked Sendable {
     public let client: SC101Client
-    public let volumeIP: String
+    /// The volume's pieces joined end to end (one for a plain volume).
+    public let segments: [SC101Segment]
+    public var volumeIP: String { segments[0].ip }
     public let sizeBytes: UInt64
     public static let fileName = "volume.img"
     public private(set) var port: UInt16 = 0
@@ -73,10 +75,16 @@ public final class NFSBridge: @unchecked Sendable {
     private let readPassword: String
     private let writePassword: String
 
-    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, readPassword: String = "", writePassword: String = "") {
+    public convenience init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, readPassword: String = "", writePassword: String = "") {
+        self.init(client: client, segments: [SC101Segment(ip: volumeIP, sizeBytes: sizeBytes)],
+                  readPassword: readPassword, writePassword: writePassword)
+    }
+
+    public init(client: SC101Client, segments: [SC101Segment], readPassword: String = "", writePassword: String = "") {
+        precondition(!segments.isEmpty)
         self.client = client
-        self.volumeIP = volumeIP
-        self.sizeBytes = sizeBytes
+        self.segments = segments
+        self.sizeBytes = segments.reduce(0) { $0 + $1.sizeBytes }
         self.readPassword = readPassword
         self.writePassword = writePassword
     }
@@ -332,26 +340,69 @@ public final class NFSBridge: @unchecked Sendable {
 
     // MARK: byte <-> sector mapping
 
-    private func readBytes(offset: UInt64, length: Int) throws -> [UInt8] {
-        guard length > 0 else { return [] }
-        let first = offset / 512, last = (offset + UInt64(length) + 511) / 512
-        let data = try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first, password: readPassword, window: 8)
-        let skip = Int(offset - first * 512)
-        return Array(data[(data.startIndex + skip)..<(data.startIndex + skip + length)])
+    /// Splits a byte range of the joined volume into (segment, offset inside it, length) pieces.
+    static func pieces(of segments: [SC101Segment], offset: UInt64, length: Int) -> [(segment: Int, offset: UInt64, length: Int)] {
+        var out: [(Int, UInt64, Int)] = []
+        var start: UInt64 = 0, pos = offset, left = UInt64(length)
+        for (i, seg) in segments.enumerated() where left > 0 {
+            let end = start + seg.sizeBytes
+            if pos < end {
+                let n = min(left, end - pos)
+                out.append((i, pos - start, Int(n)))
+                pos += n; left -= n
+            }
+            start = end
+        }
+        return out
     }
 
-    private func writeBytes(offset: UInt64, data: ArraySlice<UInt8>) throws {
+    func readBytes(offset: UInt64, length: Int) throws -> [UInt8] {
+        guard length > 0 else { return [] }
+        var out: [UInt8] = []
+        out.reserveCapacity(length)
+        for p in Self.pieces(of: segments, offset: offset, length: length) {
+            out += try readSegment(segments[p.segment], offset: p.offset, length: p.length)
+        }
+        return out
+    }
+
+    /// Reads from the main copy, or from a mirror copy when the main one fails.
+    private func readSegment(_ seg: SC101Segment, offset: UInt64, length: Int) throws -> [UInt8] {
+        let first = offset / 512, last = (offset + UInt64(length) + 511) / 512
+        var lastError: Error?
+        for ip in [seg.ip] + seg.mirrorIPs {
+            do {
+                let data = try client.readSectors(volumeIP: ip, startSector: first, sectorCount: last - first, password: readPassword, window: 8)
+                let skip = Int(offset - first * 512)
+                return Array(data[(data.startIndex + skip)..<(data.startIndex + skip + length)])
+            } catch { lastError = error }
+        }
+        throw lastError!
+    }
+
+    func writeBytes(offset: UInt64, data: ArraySlice<UInt8>) throws {
         guard !data.isEmpty else { return }
         writeLock.lock(); defer { writeLock.unlock() }
+        var at = data.startIndex
+        for p in Self.pieces(of: segments, offset: offset, length: data.count) {
+            try writeSegment(segments[p.segment], offset: p.offset, data: data[at..<(at + p.length)])
+            at += p.length
+        }
+    }
+
+    /// Writes to the main copy and to every mirror copy.
+    private func writeSegment(_ seg: SC101Segment, offset: UInt64, data: ArraySlice<UInt8>) throws {
         let first = offset / 512, last = (offset + UInt64(data.count) + 511) / 512
         let skip = Int(offset - first * 512)
         var buf: [UInt8]
         if skip != 0 || (offset + UInt64(data.count)) % 512 != 0 {
-            buf = [UInt8](try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first, password: readPassword))
+            buf = try readSegment(seg, offset: first * 512, length: Int(last - first) * 512)
         } else {
             buf = [UInt8](repeating: 0, count: Int(last - first) * 512)
         }
         buf.replaceSubrange(skip..<(skip + data.count), with: data)
-        try client.writeSectors(volumeIP: volumeIP, startSector: first, data: Data(buf), password: writePassword, maxChunkSectors: 32, window: 16)
+        for ip in [seg.ip] + seg.mirrorIPs {
+            try client.writeSectors(volumeIP: ip, startSector: first, data: Data(buf), password: writePassword, maxChunkSectors: 32, window: 16)
+        }
     }
 }

@@ -12,6 +12,8 @@ public enum SC101Command {
     public static let resolve: UInt8 = 0x0f
     public static let resolveReply: UInt8 = 0x10
     public static let identify: UInt8 = 0x13
+    /// SetAttributes: 16-byte attribute block (flags such as MORE_SPANS), sent to the partition's own IP.
+    public static let setAttributes: UInt8 = 0x12
     /// Deletes the volume the packet is sent to (z-scan "removePartition"). Ack is putReply (0x04), 0x05 = error.
     public static let removeVolume: UInt8 = 0x0c
     public static let errorReply: UInt8 = 0x05

@@ -54,6 +54,9 @@ Lo script compila l'app e la installa come `~/Applications/SC101 Manager.app` (f
 - **Impostazioni disco…** cambia nome del disco, standby (mai, oppure da 10 a 480 minuti) e password amministratore. Quella di fabbrica è `password`; tenendo premuto il pulsante di reset dell'SC101 per più di 8 secondi torna quella. Se la password amministratore è stata cambiata altrove, l'app mostra **Accedi…**.
 - I volumi protetti da password hanno un lucchetto. L'app legge le loro password dall'SC101 con la password amministratore, quindi si montano come gli altri.
 - **Elimina…** (solo sui volumi non montati) cancella il volume e i suoi dati, dopo una conferma.
+- Il menu **…** di un volume espulso ha **Aggiungi capacità…** e **Mirroring…**, come nel software Netgear:
+  - **Aggiungi capacità…** aggiunge un pezzo di spazio libero in fondo al volume. Poi l'app lo monta e ingrandisce il disco Mac che contiene; i dati restano. Provato su un volume di prova.
+  - **Mirroring…** crea una seconda copia del volume, ci copia i dati e da quel momento tiene uguali le due copie; se una copia non risponde, legge dall'altra. Protegge davvero solo su un SC101 con **due dischi**: con un disco solo la copia sta sullo stesso disco. Provato solo su un SC101 con un disco (dopo le scritture le due copie erano identiche); **non provato su un SC101 con due dischi**.
 
 ## Come funziona
 
@@ -71,7 +74,7 @@ Vedi la [sezione nel README inglese](README.md#command-line). L'interfaccia di r
 - **Non montare mai lo stesso volume da due computer insieme**: Mac OS esteso non è un file system condiviso e i dati si danneggerebbero.
 - **Inizializza…** ed **Elimina…** distruggono i dati del volume. Fai prima un backup.
 - I volumi creati dal vecchio software Windows in NTFS o FAT si montano solo se macOS legge quel formato; NTFS su macOS è in sola lettura.
-- Non fatti: aggiornamento firmware (la 4.23.0 è l'ultima versione e un aggiornamento fallito può rendere inutilizzabile il dispositivo), **Aggiungi capacità** (estendere un volume nello spazio libero) e **mirroring** (serve un secondo disco nell'SC101).
+- Non fatto: aggiornamento firmware (la 4.23.0 è l'ultima versione e un aggiornamento fallito può rendere inutilizzabile il dispositivo). Il **mirroring** non è stato provato su un SC101 con due dischi.
 - Provato su un SC101 con firmware 4.23.0. Altri dispositivi Z-SAN (es. SC101T) potrebbero funzionare ma non sono stati provati.
 - L'app è firmata in locale, non autenticata da Apple: funziona sul Mac che l'ha compilata.
 

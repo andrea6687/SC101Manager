@@ -13,6 +13,10 @@ final class DeviceStore: ObservableObject {
     @Published var rootIP: String?
     @Published var disk: SC101Client.DiskInfo?
     @Published var volumes: [(info: SC101Client.VolumeInfo, ip: String?)] = []
+    /// Each volume's pieces (spans) and mirror copies, by the id of its main partition.
+    @Published var layouts: [String: SC101Volume] = [:]
+    /// Progress (0…1) of a mirror copy being made, by volume id.
+    @Published var mirrorProgress: [String: Double] = [:]
     @Published var isLoading = false
     @Published var statusMessage = "Cerca il dispositivo sulla rete locale…"
     @Published var isCreating = false
@@ -68,14 +72,17 @@ final class DeviceStore: ObservableObject {
                     return
                 }
                 let disk = try client.getDiskInfo(rootIP: root.ip)
-                var vols: [(SC101Client.VolumeInfo, String?)] = []
+                var parts: [(info: SC101Client.VolumeInfo, ip: String?)] = []
                 if disk.volumeCount > 0 {
                     for i in 1...disk.volumeCount {
                         let v = try client.getVolumeInfo(rootIP: root.ip, index: i)
                         let ip = try? client.resolveVolume(volumeID: v.volumeID)
-                        vols.append((v, ip))
+                        parts.append((v, ip))
                     }
                 }
+                // Spanned and mirrored volumes are several partitions: show each volume once, with its total size.
+                let logical = SC101Volume.group(parts)
+                let vols: [(SC101Client.VolumeInfo, String?)] = logical.map { ($0.info, $0.ip) }
                 // The record of each volume holds its passwords: read it so protected volumes mount without asking.
                 let ok = try? client.checkPassword(ip: root.ip, password: admin)
                 var recs: [String: SC101VolumeRecord] = [:]
@@ -86,7 +93,8 @@ final class DeviceStore: ObservableObject {
                     }
                 }
                 await self.apply(rootIP: root.ip, disk: disk, volumes: vols, interfaceName: client.interfaceName,
-                                 adminOK: ok, records: recs)
+                                 adminOK: ok, records: recs,
+                                 layouts: Dictionary(logical.map { ($0.info.volumeID, $0) }, uniquingKeysWith: { a, _ in a }))
             } catch {
                 await self.handleError(error)
             }
@@ -94,8 +102,9 @@ final class DeviceStore: ObservableObject {
     }
 
     private func apply(rootIP: String, disk: SC101Client.DiskInfo, volumes: [(SC101Client.VolumeInfo, String?)], interfaceName: String,
-                       adminOK: Bool?, records: [String: SC101VolumeRecord]) {
+                       adminOK: Bool?, records: [String: SC101VolumeRecord], layouts: [String: SC101Volume]) {
         self.interfaceName = interfaceName
+        self.layouts = layouts
         self.adminOK = adminOK
         self.records = records
         self.rootIP = rootIP
@@ -144,16 +153,32 @@ final class DeviceStore: ObservableObject {
 
     // MARK: Mount / eject
 
-    func mount(_ v: SC101Client.VolumeInfo, ip: String) {
+    /// The pieces to mount: the volume's spans (and mirrors), or just its partition.
+    private func segments(_ v: SC101Client.VolumeInfo, ip: String) throws -> [SC101Segment] {
+        guard let layout = layouts[v.volumeID] else { return [SC101Segment(ip: ip, sizeBytes: v.sizeBytes)] }
+        guard let segs = layout.segments else {
+            throw SC101Error.notFound("alcune parti del volume non rispondono (\(layout.spans.count) trovate)")
+        }
+        return segs
+    }
+
+    /// `grow`: after "Aggiungi capacità", move the partition map to the new end and enlarge the file system.
+    func mount(_ v: SC101Client.VolumeInfo, ip: String, grow: Bool = false) {
         guard mounters[v.volumeID] == nil, !busy.contains(v.volumeID) else { return }
+        let segs: [SC101Segment]
+        do { segs = try segments(v, ip: ip) } catch { statusMessage = "Montaggio non riuscito: \(error)"; return }
         busy.insert(v.volumeID)
-        statusMessage = "Montaggio di '\(v.label)'…"
+        statusMessage = grow ? "Ingrandimento del disco di '\(v.label)'…" : "Montaggio di '\(v.label)'…"
         let r = records[v.volumeID]
-        let m = SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label,
+        let m = SC101Mounter(client: client, segments: segs, name: v.label,
                              readPassword: r?.readPassword ?? "", writePassword: r?.writePassword ?? "")
         Task.detached {
             do {
-                try m.mount()
+                try m.mount(relocatingGPT: grow)
+                var growError: Error?
+                if grow && !m.mountPoints().isEmpty {
+                    do { try m.growFileSystem() } catch { growError = error }
+                }
                 let points = m.mountPoints()
                 await MainActor.run {
                     self.mounters[v.volumeID] = m
@@ -161,7 +186,8 @@ final class DeviceStore: ObservableObject {
                     self.busy.remove(v.volumeID)
                     self.statusMessage = points.isEmpty
                         ? "'\(v.label)' è collegato ma vuoto: premi Inizializza."
-                        : "'\(v.label)' montato in \(points.joined(separator: ", "))."
+                        : growError.map { "'\(v.label)' montato, ma il disco non si è ingrandito: \($0)" }
+                        ?? "'\(v.label)' montato in \(points.joined(separator: ", "))."
                 }
             } catch {
                 await MainActor.run {
@@ -239,9 +265,11 @@ final class DeviceStore: ObservableObject {
         statusMessage = "Eliminazione di '\(v.label)'…"
         let client = self.client
         let writePassword = records[v.volumeID]?.writePassword ?? ""
+        let layout = layouts[v.volumeID]
         Task.detached {
             do {
-                try client.deleteVolume(volumeIP: ip, writePassword: writePassword)
+                if let layout { try client.deleteVolume(layout, writePassword: writePassword) }
+                else { try client.deleteVolume(volumeIP: ip, writePassword: writePassword) }
                 await MainActor.run {
                     self.busy.remove(v.volumeID)
                     self.statusMessage = "'\(v.label)' eliminato."
@@ -314,14 +342,82 @@ final class DeviceStore: ObservableObject {
     func saveVolumeSettings(_ v: SC101Client.VolumeInfo, ip: String, name: String, readPassword: String, writePassword: String, shared: Bool) {
         guard let rootIP, mounters[v.volumeID] == nil else { return }
         let admin = adminPassword
+        // A spanned or mirrored volume keeps the same name and passwords on every piece.
+        let parts: [(ip: String, id: String)] = layouts[v.volumeID]?.allParts.compactMap { p in p.ip.map { (ip: $0, id: p.info.volumeID) } } ?? [(ip: ip, id: v.volumeID)]
         runAdmin("Salvataggio proprietà di '\(v.label)'…", done: "Proprietà di '\(name)' salvate.", failed: "Salvataggio non riuscito") { client in
-            try client.updateVolumeRecord(rootIP: rootIP, volumeIP: ip, volumeID: v.volumeID, adminPassword: admin) { r in
-                r.name = name
-                r.readPassword = readPassword
-                r.writePassword = writePassword
-                r.isShared = shared
+            for part in parts {
+                try client.updateVolumeRecord(rootIP: rootIP, volumeIP: part.ip, volumeID: part.id, adminPassword: admin) { r in
+                    r.name = name
+                    r.readPassword = readPassword
+                    r.writePassword = writePassword
+                    r.isShared = shared
+                }
             }
             return nil
+        }
+    }
+
+    // MARK: Add capacity and mirroring (as Netgear's Storage Central Manager)
+
+    /// Adds a `sizeMB` piece at the end of the volume, then mounts it and enlarges its file system.
+    func addCapacity(_ v: SC101Client.VolumeInfo, ip: String, sizeMB: Int) {
+        guard let rootIP, let layout = layouts[v.volumeID], mounters[v.volumeID] == nil, !busy.contains(v.volumeID) else { return }
+        busy.insert(v.volumeID)
+        statusMessage = "Aggiunta di \(sizeMB) MB a '\(v.label)'…"
+        let client = self.client, r = records[v.volumeID], admin = adminPassword
+        Task.detached {
+            do {
+                try client.addCapacity(rootIP: rootIP, volume: layout, sizeMB: sizeMB, readPassword: r?.readPassword ?? "",
+                                       writePassword: r?.writePassword ?? "", adminPassword: admin)
+                let fresh = try client.listLogicalVolumes(rootIP: rootIP).first { $0.id == layout.id }
+                await MainActor.run {
+                    self.busy.remove(v.volumeID)
+                    if let fresh {
+                        self.layouts[v.volumeID] = fresh
+                        self.mount(fresh.info, ip: ip, grow: true)
+                    }
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy.remove(v.volumeID)
+                    self.statusMessage = "Aggiunta capacità non riuscita: \(error)"
+                }
+            }
+        }
+    }
+
+    /// Creates a mirror copy of the volume and copies its data onto it.
+    func addMirror(_ v: SC101Client.VolumeInfo) {
+        guard let rootIP, let layout = layouts[v.volumeID], mounters[v.volumeID] == nil, !busy.contains(v.volumeID) else { return }
+        busy.insert(v.volumeID)
+        mirrorProgress[v.volumeID] = 0
+        statusMessage = "Creazione del mirror di '\(v.label)'…"
+        let client = self.client, r = records[v.volumeID]
+        Task.detached {
+            do {
+                var shown = -1
+                try client.addMirror(rootIP: rootIP, volume: layout, readPassword: r?.readPassword ?? "",
+                                     writePassword: r?.writePassword ?? "") { f in
+                    let pct = Int(f * 100)
+                    guard pct != shown else { return }
+                    shown = pct
+                    Task { @MainActor in self.mirrorProgress[v.volumeID] = f }
+                }
+                await MainActor.run {
+                    self.busy.remove(v.volumeID)
+                    self.mirrorProgress[v.volumeID] = nil
+                    self.statusMessage = "Mirror di '\(v.label)' creato."
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run {
+                    self.busy.remove(v.volumeID)
+                    self.mirrorProgress[v.volumeID] = nil
+                    self.statusMessage = "Mirror non riuscito: \(error)"
+                    self.refresh()
+                }
+            }
         }
     }
 

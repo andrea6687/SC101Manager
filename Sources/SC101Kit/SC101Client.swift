@@ -171,7 +171,19 @@ public final class SC101Client: @unchecked Sendable {
     @discardableResult
     public func createVolume(rootIP: String, name: String, sizeMB: Int, readPassword: String = "", writePassword: String = "",
                              waitForSettle: Bool = true) throws -> String {
+        let volumeID = UUID().uuidString.lowercased()
+        try createPartition(rootIP: rootIP, uniqueName: volumeID, name: name, sizeMB: sizeMB,
+                            readPassword: readPassword, writePassword: writePassword, waitForSettle: waitForSettle)
+        return volumeID
+    }
+
+    /// Creates one partition with an explicit unique name. A plain volume is a single partition named
+    /// with a UUID; the extra pieces of a spanned or mirrored volume are partitions named
+    /// `<uuid>.s<N>` / `<uuid>.m<N>` (see `SC101Partition`), as Netgear's ZSANAPI.dll builds them.
+    public func createPartition(rootIP: String, uniqueName volumeID: String, name: String, sizeMB: Int,
+                                readPassword: String = "", writePassword: String = "", waitForSettle: Bool = true) throws {
         guard sizeMB >= 1 else { throw SC101Error.invalidArgument("size must be >= 1 MB") }
+        guard volumeID.utf8.count <= 63 else { throw SC101Error.invalidArgument("unique name too long") }
         guard let ip = ipv4ToUInt32(rootIP) else { throw SC101Error.invalidArgument("bad ip \(rootIP)") }
 
         let readToken = try sc101Token(readPassword), writeToken = try sc101Token(writePassword)
@@ -179,7 +191,6 @@ public final class SC101Client: @unchecked Sendable {
         let sectors: UInt64 = 1 << (log2MB + 11) // 2^(log2(MB)+11) 512-byte sectors == power-of-two MB
 
         var payload = [UInt8](repeating: 0, count: 512)
-        let volumeID = UUID().uuidString.lowercased()
         for (i, byte) in Array(volumeID.utf8.prefix(64)).enumerated() { payload[i] = byte }
         let sectorBytes = withUnsafeBytes(of: sectors.bigEndian) { Array($0) } // 8 bytes; low 6 used
         for i in 0..<6 { payload[0x40 + i] = sectorBytes[2 + i] }
@@ -203,7 +214,6 @@ public final class SC101Client: @unchecked Sendable {
         if waitForSettle {
             Thread.sleep(forTimeInterval: 4.0)
         }
-        return volumeID
     }
 
     /// Packet that deletes a volume, as built by Zetera z-scan.exe `removePartition` (fcn 0x40ae30 / 0x404080):

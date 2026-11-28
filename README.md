@@ -56,6 +56,9 @@ The script builds the app and installs it as `~/Applications/SC101 Manager.app` 
 - **Impostazioni disco…** changes the disk name, the standby time (never, or 10 to 480 minutes) and the admin password. The factory admin password is `password`; holding the SC101's reset button for more than 8 seconds restores it. If the admin password was changed elsewhere, the app shows **Accedi…**.
 - Password-protected volumes show a lock. The app reads their passwords from the SC101 with the admin password, so they mount like any other volume.
 - **Elimina…** (only on volumes that aren't mounted) deletes the volume and its data, after a confirmation.
+- The **…** menu of an ejected volume has **Aggiungi capacità…** (add capacity) and **Mirroring…**, as in Netgear's software:
+  - **Aggiungi capacità…** adds a piece of free space at the end of the volume. The app then mounts it and enlarges the Mac disk on it; the data stays. Tested on a scratch volume.
+  - **Mirroring…** makes a second copy of the volume, copies the data onto it and keeps both copies the same from then on; if one copy fails, reads come from the other. It only protects you on an SC101 with **two disks**: with one disk the copy sits on the same disk. Tested only on a one-disk SC101 (both copies were identical after writing); **not tested on a two-disk SC101**.
 
 ## How it works
 
@@ -76,7 +79,12 @@ sc101 checkpw IP PASSWORD            admin password on a root IP, write password
 sc101 read VOLUME_IP SECTOR COUNT [INTERFACE]
 sc101 bench VOLUME_IP [SIZE_MB] [INTERFACE]
 sc101 serve VOLUME [PORT]            NFS bridge only (VOLUME = label or IP)
-sc101 mount VOLUME [--format LABEL]  mount as a disk until Ctrl-C (--format ERASES the volume)
+sc101 mount VOLUME [--format LABEL] [--grow]
+                                     mount as a disk until Ctrl-C (--format ERASES the volume,
+                                     --grow enlarges its file system after 'expand')
+sc101 volumes [ROOT_IP]              volumes with their pieces (spans) and mirrors
+sc101 expand ROOT_IP VOLUME SIZE_MB  add capacity: a new SIZE_MB piece at the end of VOLUME
+sc101 mirror ROOT_IP VOLUME          add a mirror copy (not tested on a two-disk SC101)
 SC101_ALLOW_DELETE=1 sc101 delete VOLUME_IP
 ```
 
@@ -88,7 +96,7 @@ The network interface is detected automatically; pass e.g. `en0` to force one. `
 - **Never mount the same volume from two computers at once**: Mac OS Extended is not a shared file system and the data would be damaged.
 - **Inizializza…** and **Elimina…** destroy the data on that volume. Back up first.
 - Volumes created by the old Windows software with NTFS or FAT can be mounted only if macOS can read that format; NTFS is read-only on macOS.
-- Not done: firmware upload (4.23.0 is the last release, and a failed upload can brick the device), **Add Capacity** (growing a volume across free space) and **mirroring** (needs a second disk in the SC101).
+- Not done: firmware upload (4.23.0 is the last release, and a failed upload can brick the device). **Mirroring** has not been tried on an SC101 with two disks.
 - Tested on one SC101 with firmware 4.23.0. Other Z-SAN devices (e.g. SC101T) may work but haven't been tested.
 - The app is signed locally, not notarized: it runs on the Mac that built it.
 
@@ -131,6 +139,12 @@ From Zetera `z-scan.exe` `removePartition`: a bare 28-byte header, command `0x0c
 - **`0x15` write volume record:** after a `0x17`, same header, len_power 9, the 512-byte record. Name and passwords change at once.
 - **`0x28` SetDiskInfo:** to the root, admin token, 512 bytes: `u32` 1 at 0 + UTF-16LE label at 4; `u16` 1 at `0x84` + new admin token (length in words at `0x87`, token at `0x88`); `u32` 1 at `0x104` + standby minutes (`u16`) at `0x10a`. GET of root sector 0 shows the standby minutes at payload `0xc0`.
 - **Create volume** accepts passwords: read-token length in words at `0x5c`, token at `0x5d`; write token at `0xdd`/`0xde`.
+
+### Add capacity and mirroring (from ZSANAPI.dll; span verified 2026-11-28 on a scratch volume)
+
+- The SC101 only knows partitions. A plain volume is one partition named with a UUID. **Add capacity** creates more partitions with the same label and passwords, named `<uuid>.s1`, `<uuid>.s2`, …; the client joins them end to end. A **mirror** is `<uuid>.m1` (and `<uuid>.m1.s1`, … for each piece); the client writes to both copies. Name parts are `.`-separated in any order: `.m<N>` mirror, `.s<N>` span, `.r<a>,<b>` stripe. Partitions with an explicit name are created with the usual create-volume PUT (name at payload 0).
+- **`0x12` SetAttributes:** sent to the partition's own IP with its write token, followed by the 16-byte attribute block (record bytes `0x1d0`–`0x1df`); ack `0x04`. Every piece but the last gets the MORE_SPANS flag (byte `0xe` of the block, value 4).
+- After adding a piece, the GPT's backup header is still at the old end of the disk. The app moves it to the new end before attaching the disk, then grows the last partition with `diskutil resizeVolume` to an exact size (`R` stops short on small disks).
 
 **Rinomina…** renames the file system (`diskutil rename`); **Proprietà…** renames the volume on the SC101 (record write).
 

@@ -11,6 +11,8 @@ struct ContentView: View {
     @State private var propertiesTarget: VolumeItem?
     @State private var showDiskSettings = false
     @State private var showLogin = false
+    @State private var capacityTarget: VolumeItem?
+    @State private var mirrorTarget: SC101Client.VolumeInfo?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -85,6 +87,16 @@ struct ContentView: View {
                                         Text(String(format: "%.2f GiB — %@", Double(entry.info.sizeBytes) / pow(2, 30), entry.ip ?? "non risolto"))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
+                                        if let layout = store.layouts[entry.info.volumeID], layout.isSpanned || layout.isMirrored {
+                                            Text([layout.isSpanned ? "\(layout.spans.count) parti" : nil,
+                                                  layout.isMirrored ? "con mirror" : nil,
+                                                  layout.isComplete ? nil : "incompleto"].compactMap { $0 }.joined(separator: ", "))
+                                                .font(.caption)
+                                                .foregroundStyle(layout.isComplete ? Color.secondary : Color.red)
+                                        }
+                                        if let f = store.mirrorProgress[entry.info.volumeID] {
+                                            ProgressView("Copia sul mirror…", value: f).font(.caption)
+                                        }
                                         if let points = store.mounted[entry.info.volumeID], let p = points.first {
                                             Text("Montato in \(p)").font(.caption).foregroundStyle(.green)
                                         }
@@ -172,6 +184,24 @@ struct ContentView: View {
                 }
             }
         }
+        .sheet(item: $capacityTarget) { item in
+            AddCapacitySheet(volume: item.info, freeMB: Int((store.disk?.freeBytes ?? 0) / 1_048_576)) { mb in
+                store.addCapacity(item.info, ip: item.ip, sizeMB: mb)
+            }
+        }
+        .confirmationDialog(
+            "Creare un mirror di '\(mirrorTarget?.label ?? "")'?",
+            isPresented: Binding(get: { mirrorTarget != nil }, set: { if !$0 { mirrorTarget = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Crea mirror") {
+                if let v = mirrorTarget { store.addMirror(v) }
+                mirrorTarget = nil
+            }
+            Button("Annulla", role: .cancel) { mirrorTarget = nil }
+        } message: {
+            Text("Serve altrettanto spazio libero (\(String(format: "%.2f GiB", Double(mirrorTarget?.sizeBytes ?? 0) / pow(2, 30)))): tutti i dati vengono copiati sulla seconda copia, che poi resta sempre allineata. Protegge davvero solo se l'SC101 ha due dischi: con un disco solo la copia sta sullo stesso disco. Funzione non provata su un SC101 con due dischi.")
+        }
         .sheet(isPresented: $showLogin) {
             LoginSheet { store.logIn(adminPassword: $0) }
         }
@@ -199,8 +229,20 @@ extension ContentView {
                     .disabled(ip == nil)
                 Button("Proprietà…") { if let ip { propertiesTarget = VolumeItem(info: v, ip: ip) } }
                     .disabled(ip == nil || store.records[v.volumeID] == nil || store.isLoading)
-                Button("Elimina…", role: .destructive) { if let ip { deleteTarget = (v, ip) } }
-                    .disabled(ip == nil)
+                Menu {
+                    Button("Aggiungi capacità…") { if let ip { capacityTarget = VolumeItem(info: v, ip: ip) } }
+                        .disabled(ip == nil || store.layouts[v.volumeID]?.isComplete != true || store.layouts[v.volumeID]?.isMirrored == true)
+                    Button("Mirroring…") { mirrorTarget = v }
+                        .disabled(ip == nil || store.layouts[v.volumeID]?.isComplete != true)
+                    Divider()
+                    Button("Elimina…", role: .destructive) { if let ip { deleteTarget = (v, ip) } }
+                        .disabled(ip == nil)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Altre azioni")
             }
         }
     }
@@ -283,6 +325,39 @@ struct CreateVolumeSheet: View {
         }
         .padding(20)
         .frame(width: 320)
+    }
+}
+
+/// "Aggiungi capacità": a new piece at the end of the volume, then the disk is enlarged.
+struct AddCapacitySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let volume: SC101Client.VolumeInfo
+    var freeMB: Int
+    var onAdd: (Int) -> Void
+    @State private var sizeMB = 1024
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Aggiungi capacità a '\(volume.label)'").font(.headline)
+            let sizes = (6...20).map { 1 << $0 }.filter { $0 <= freeMB }
+            Picker("Spazio da aggiungere", selection: $sizeMB) {
+                ForEach(sizes, id: \.self) { mb in
+                    Text(mb >= 1024 ? "\(mb / 1024) GiB (\(mb) MB)" : "\(mb) MB").tag(mb)
+                }
+            }
+            Text("Spazio libero: \(freeMB / 1024) GiB. Il volume viene allungato e poi montato; il disco Mac si ingrandisce da solo e i dati restano.")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }
+                Button("Aggiungi") { onAdd(sizeMB); dismiss() }
+                    .disabled(sizes.isEmpty)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 340)
+        .onAppear { sizeMB = min(1024, (6...20).map { 1 << $0 }.filter { $0 <= freeMB }.last ?? 64) }
     }
 }
 
