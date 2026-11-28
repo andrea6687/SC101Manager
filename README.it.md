@@ -16,13 +16,17 @@ Il Netgear SC101 (Zetera Z-SAN) è un disco di rete il cui software ufficiale ha
 - **Rinomina** il disco come appare nel Finder e il volume sull'SC101.
 - **Password** come nello Storage Central Manager di Netgear: password di lettura e di scrittura per volume, password amministratore, volumi protetti montati senza riscriverle.
 - **Impostazioni disco**: nome del disco, standby, password amministratore. Opzione **Condiviso** per volume.
+- **Aggiungi capacità** a un volume dallo spazio libero, e **mirroring** (vedi l'avviso sotto).
 - Strumento a riga di comando `sc101` per le stesse operazioni, più test di lettura e velocità.
+
+> [!WARNING]
+> **Non tutto è stato provato.** Il **mirroring** non è mai stato provato su un SC101 con due dischi: solo con un disco, dove non protegge da nulla. **Aggiungi capacità…** e **Mirroring…** sono stati provati da riga di comando su un volume di prova; i loro pulsanti nell'app non sono ancora stati provati. Fai un backup del volume prima di usarli.
 
 ## Schermate
 
 | Finestra principale | Rinomina |
 |---|---|
-| ![Finestra principale: dispositivo, spazio su disco, un volume montato con Apri, Rinomina ed Espelli](assets/main-window.png) | ![Riquadro Rinomina con il nuovo nome del disco](assets/rename-sheet.png) |
+| ![Finestra principale: dispositivo con Impostazioni disco, un volume montato e un volume in 2 parti con mirror e il menu …](assets/main-window.png) | ![Riquadro Rinomina con il nuovo nome del disco](assets/rename-sheet.png) |
 
 ## Requisiti
 
@@ -74,7 +78,7 @@ Vedi la [sezione nel README inglese](README.md#command-line). L'interfaccia di r
 - **Non montare mai lo stesso volume da due computer insieme**: Mac OS esteso non è un file system condiviso e i dati si danneggerebbero.
 - **Inizializza…** ed **Elimina…** distruggono i dati del volume. Fai prima un backup.
 - I volumi creati dal vecchio software Windows in NTFS o FAT si montano solo se macOS legge quel formato; NTFS su macOS è in sola lettura.
-- Non fatto: aggiornamento firmware (la 4.23.0 è l'ultima versione e un aggiornamento fallito può rendere inutilizzabile il dispositivo). Il **mirroring** non è stato provato su un SC101 con due dischi.
+- Non fatto: aggiornamento firmware (la 4.23.0 è l'ultima versione e un aggiornamento fallito può rendere inutilizzabile il dispositivo). Il **mirroring** non è stato provato su un SC101 con due dischi, e i pulsanti **Aggiungi capacità…** e **Mirroring…** dell'app non sono ancora stati provati (le stesse operazioni sono state provate da riga di comando).
 - Provato su un SC101 con firmware 4.23.0. Altri dispositivi Z-SAN (es. SC101T) potrebbero funzionare ma non sono stati provati.
 - L'app è firmata in locale, non autenticata da Apple: funziona sul Mac che l'ha compilata.
 

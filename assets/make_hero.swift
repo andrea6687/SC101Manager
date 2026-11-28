@@ -25,7 +25,7 @@ let t: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 110, we
 let st: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 52, weight: .medium), .foregroundColor: NSColor(white: 0.85, alpha: 1)]
 "Netgear SC101 volumes in Finder".draw(at: NSPoint(x: 150, y: 470), withAttributes: st)
 "on modern macOS, no kernel extension.".draw(at: NSPoint(x: 150, y: 400), withAttributes: st)
-draw("main-window.png", NSRect(x: 1300, y: 300, width: 960, height: 680))
+draw("main-window.png", NSRect(x: 1420, y: 250, width: 790, height: 783))
 img.unlockFocus()
 let rep = NSBitmapImageRep(data: img.tiffRepresentation!)!
 try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "\(dir)/assets/hero.png"))

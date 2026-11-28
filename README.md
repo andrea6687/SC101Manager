@@ -16,13 +16,17 @@ The Netgear SC101 (Zetera Z-SAN) is a network storage box whose official softwar
 - **Rename** the disk as it appears in Finder, and rename the volume on the SC101.
 - **Passwords** like Netgear's Storage Central Manager: read and write passwords per volume, the admin password, protected volumes mounted without retyping.
 - **Disk settings**: disk name, standby time, admin password. **Shared** flag per volume.
+- **Add capacity** to a volume from free space, and **mirroring** (see the note below).
 - `sc101` command-line tool for the same operations, plus read and speed tests.
+
+> [!WARNING]
+> **Not fully tested.** **Mirroring** has never been tried on an SC101 with two disks: it was tried only with one disk, where it gives no protection. **Aggiungi capacità…** and **Mirroring…** were tested from the command line on a scratch volume; their buttons in the app have not been tried yet. Back up the volume before using them.
 
 ## Screenshots
 
 | Main window | Rename |
 |---|---|
-| ![Main window: device, disk space, a mounted volume with Apri, Rinomina and Espelli](assets/main-window.png) | ![Rename sheet with the new disk name](assets/rename-sheet.png) |
+| ![Main window: device with Impostazioni disco, a mounted volume, and a volume made of 2 pieces with a mirror and the … menu](assets/main-window.png) | ![Rename sheet with the new disk name](assets/rename-sheet.png) |
 
 The interface is in Italian.
 
@@ -96,7 +100,7 @@ The network interface is detected automatically; pass e.g. `en0` to force one. `
 - **Never mount the same volume from two computers at once**: Mac OS Extended is not a shared file system and the data would be damaged.
 - **Inizializza…** and **Elimina…** destroy the data on that volume. Back up first.
 - Volumes created by the old Windows software with NTFS or FAT can be mounted only if macOS can read that format; NTFS is read-only on macOS.
-- Not done: firmware upload (4.23.0 is the last release, and a failed upload can brick the device). **Mirroring** has not been tried on an SC101 with two disks.
+- Not done: firmware upload (4.23.0 is the last release, and a failed upload can brick the device). **Mirroring** has not been tried on an SC101 with two disks, and the **Aggiungi capacità…** and **Mirroring…** buttons in the app have not been tried yet (the same operations were tested from the command line).
 - Tested on one SC101 with firmware 4.23.0. Other Z-SAN devices (e.g. SC101T) may work but haven't been tested.
 - The app is signed locally, not notarized: it runs on the Mac that built it.
 
