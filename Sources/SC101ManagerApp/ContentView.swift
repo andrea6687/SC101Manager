@@ -8,6 +8,9 @@ struct ContentView: View {
     @State private var deleteTarget: (info: SC101Client.VolumeInfo, ip: String)?
     @State private var showCreateSheet = false
     @State private var renameTarget: SC101Client.VolumeInfo?
+    @State private var propertiesTarget: VolumeItem?
+    @State private var showDiskSettings = false
+    @State private var showLogin = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -29,7 +32,13 @@ struct ContentView: View {
             if let rootIP = store.rootIP, let disk = store.disk {
                 GroupBox("Dispositivo") {
                     VStack(alignment: .leading, spacing: 6) {
+                        Text(disk.label.isEmpty ? "SC101 (senza nome)" : disk.label).bold()
                         Text("Root \(rootIP) — firmware \(disk.firmwareVersion)")
+                            .font(.caption)
+                        if let m = disk.standbyMinutes {
+                            Text(m == 0 ? "Standby disco: mai" : "Standby disco dopo \(m) minuti")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         let total = Double(disk.totalBytes) / 1e9
                         let free = Double(disk.freeBytes) / 1e9
                         let used = max(total - free, 0)
@@ -37,6 +46,18 @@ struct ContentView: View {
                         Text(String(format: "%.1f GB usati di %.1f GB", used, total))
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        HStack {
+                            if store.adminOK == false {
+                                Label("Password amministratore errata", systemImage: "exclamationmark.triangle")
+                                    .font(.caption).foregroundStyle(.orange)
+                                Spacer()
+                                Button("Accedi…") { showLogin = true }
+                            } else {
+                                Spacer()
+                                Button("Impostazioni disco…") { showDiskSettings = true }
+                                    .disabled(store.adminOK != true || store.isLoading)
+                            }
+                        }
                     }
                     .padding(.vertical, 4)
                 }
@@ -49,8 +70,18 @@ struct ContentView: View {
                             ForEach(store.volumes, id: \.info.volumeID) { entry in
                                 HStack(alignment: .center) {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("\(entry.info.label.isEmpty ? "(senza nome)" : entry.info.label)")
-                                            .bold()
+                                        HStack(spacing: 4) {
+                                            Text("\(entry.info.label.isEmpty ? "(senza nome)" : entry.info.label)")
+                                                .bold()
+                                            if let r = store.records[entry.info.volumeID] {
+                                                if !r.readPassword.isEmpty || !r.writePassword.isEmpty {
+                                                    Image(systemName: "lock.fill").font(.caption).help("Protetto da password")
+                                                }
+                                                if r.isShared {
+                                                    Image(systemName: "person.2.fill").font(.caption).help("Condiviso")
+                                                }
+                                            }
+                                        }
                                         Text(String(format: "%.2f GiB — %@", Double(entry.info.sizeBytes) / pow(2, 30), entry.ip ?? "non risolto"))
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
@@ -123,9 +154,26 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showCreateSheet) {
-            CreateVolumeSheet(isPresented: $showCreateSheet, freeMB: Int((store.disk?.freeBytes ?? 0) / 1_048_576)) { name, sizeMB in
-                store.createVolume(name: name, sizeMB: sizeMB)
+            CreateVolumeSheet(isPresented: $showCreateSheet, freeMB: Int((store.disk?.freeBytes ?? 0) / 1_048_576)) { name, sizeMB, rp, wp in
+                store.createVolume(name: name, sizeMB: sizeMB, readPassword: rp, writePassword: wp)
             }
+        }
+        .sheet(item: $propertiesTarget) { item in
+            if let r = store.records[item.info.volumeID] {
+                VolumePropertiesSheet(record: r) { name, rp, wp, shared in
+                    store.saveVolumeSettings(item.info, ip: item.ip, name: name, readPassword: rp, writePassword: wp, shared: shared)
+                }
+            }
+        }
+        .sheet(isPresented: $showDiskSettings) {
+            if let disk = store.disk {
+                DiskSettingsSheet(disk: disk, currentAdminPassword: store.adminPassword) { name, standby, newAdmin in
+                    store.saveDiskSettings(name: name, standbyMinutes: standby, newAdminPassword: newAdmin)
+                }
+            }
+        }
+        .sheet(isPresented: $showLogin) {
+            LoginSheet { store.logIn(adminPassword: $0) }
         }
     }
 }
@@ -149,6 +197,8 @@ extension ContentView {
             HStack(spacing: 6) {
                 Button("Monta") { if let ip { store.mount(v, ip: ip) } }
                     .disabled(ip == nil)
+                Button("Proprietà…") { if let ip { propertiesTarget = VolumeItem(info: v, ip: ip) } }
+                    .disabled(ip == nil || store.records[v.volumeID] == nil || store.isLoading)
                 Button("Elimina…", role: .destructive) { if let ip { deleteTarget = (v, ip) } }
                     .disabled(ip == nil)
             }
@@ -171,7 +221,7 @@ struct RenameSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Rinomina disco").font(.headline)
             TextField("Nuovo nome", text: $name)
-            Text("Cambia il nome che vedi nel Finder. Il nome del volume sull'SC101 resta uguale.")
+            Text("Cambia il nome che vedi nel Finder. Il nome del volume sull'SC101 si cambia da Proprietà, a disco espulso.")
                 .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
@@ -198,10 +248,12 @@ struct RenameSheet: View {
 struct CreateVolumeSheet: View {
     @Binding var isPresented: Bool
     var freeMB: Int
-    var onCreate: (String, Int) -> Void
+    var onCreate: (String, Int, String, String) -> Void
 
     @State private var name = ""
     @State private var sizeMB = 1024
+    @State private var readPassword = ""
+    @State private var writePassword = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -216,15 +268,176 @@ struct CreateVolumeSheet: View {
             }
             Text("Spazio libero: \(freeMB / 1024) GiB. Si possono creare solo potenze di due.")
                 .font(.caption).foregroundStyle(.secondary)
+            PasswordFields(readPassword: $readPassword, writePassword: $writePassword)
             HStack {
                 Spacer()
                 Button("Annulla") { isPresented = false }
                 Button("Crea") {
-                    onCreate(name, sizeMB)
+                    onCreate(name, sizeMB, readPassword, writePassword)
                     isPresented = false
                 }
-                .disabled(name.isEmpty)
+                .disabled(name.isEmpty || Array(name.utf8).count > SC101VolumeRecord.maxNameBytes
+                          || !PasswordFields.valid(readPassword) || !PasswordFields.valid(writePassword))
                 .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 320)
+    }
+}
+
+struct VolumeItem: Identifiable {
+    let info: SC101Client.VolumeInfo
+    let ip: String
+    var id: String { info.volumeID }
+}
+
+/// Read and write passwords of a volume, as in Netgear's Storage Central Manager.
+struct PasswordFields: View {
+    @Binding var readPassword: String
+    @Binding var writePassword: String
+
+    static func valid(_ p: String) -> Bool { Array(p.utf8).count <= 124 }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            TextField("Password di lettura (vuota = nessuna)", text: $readPassword)
+            TextField("Password di scrittura (vuota = nessuna)", text: $writePassword)
+            Text("Chi non ha la password di lettura non può leggere il volume; senza quella di scrittura non può modificarlo né eliminarlo. Questa app le legge dall'SC101 con la password amministratore, quindi qui non serve digitarle per montare.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+struct VolumePropertiesSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let record: SC101VolumeRecord
+    var onSave: (String, String, String, Bool) -> Void
+    @State private var name = ""
+    @State private var readPassword = ""
+    @State private var writePassword = ""
+    @State private var shared = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Proprietà volume").font(.headline)
+            TextField("Nome sull'SC101", text: $name)
+            PasswordFields(readPassword: $readPassword, writePassword: $writePassword)
+            Toggle("Condiviso con altri computer", isOn: $shared)
+            Text("Un volume condiviso può essere montato da più computer. Mac OS esteso non regge scritture contemporanee: monta in scrittura da un solo Mac alla volta.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("ID \(record.volumeID)").font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }
+                Button("Salva") {
+                    onSave(name.trimmingCharacters(in: .whitespacesAndNewlines), readPassword, writePassword, shared)
+                    dismiss()
+                }
+                .disabled(!isValid || !changed)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            name = record.name
+            readPassword = record.readPassword
+            writePassword = record.writePassword
+            shared = record.isShared
+        }
+    }
+
+    private var isValid: Bool {
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !n.isEmpty && Array(n.utf8).count <= SC101VolumeRecord.maxNameBytes
+            && PasswordFields.valid(readPassword) && PasswordFields.valid(writePassword)
+    }
+
+    private var changed: Bool {
+        name.trimmingCharacters(in: .whitespacesAndNewlines) != record.name || readPassword != record.readPassword
+            || writePassword != record.writePassword || shared != record.isShared
+    }
+}
+
+struct DiskSettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let disk: SC101Client.DiskInfo
+    let currentAdminPassword: String
+    var onSave: (String, Int, String?) -> Void
+    @State private var name = ""
+    @State private var standby = 15
+    @State private var changePassword = false
+    @State private var newPassword = ""
+    @State private var confirmPassword = ""
+
+    private let standbyChoices = [0, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Impostazioni disco").font(.headline)
+            TextField("Nome del disco", text: $name)
+            Picker("Standby disco", selection: $standby) {
+                ForEach(Array(Set(standbyChoices + [standby])).sorted(), id: \.self) { m in
+                    Text(m == 0 ? "Mai" : "Dopo \(m) minuti").tag(m)
+                }
+            }
+            Toggle("Cambia password amministratore", isOn: $changePassword)
+            if changePassword {
+                SecureField("Nuova password", text: $newPassword)
+                SecureField("Ripeti la nuova password", text: $confirmPassword)
+                Text("Se la dimentichi, tieni premuto il pulsante di reset dell'SC101 per più di 8 secondi: torna a \"password\".")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }
+                Button("Salva") {
+                    onSave(name, standby, changePassword ? newPassword : nil)
+                    dismiss()
+                }
+                .disabled(!isValid)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            name = disk.label
+            standby = disk.standbyMinutes ?? 15
+        }
+    }
+
+    private var isValid: Bool {
+        guard name.count <= 32 else { return false }
+        if changePassword {
+            return !newPassword.isEmpty && newPassword == confirmPassword && PasswordFields.valid(newPassword)
+                && newPassword != currentAdminPassword
+        }
+        return name != disk.label || standby != disk.standbyMinutes
+    }
+}
+
+struct LoginSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    var onLogin: (String) -> Void
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Password amministratore").font(.headline)
+            SecureField("Password", text: $password)
+            Text("Serve per le impostazioni del disco e dei volumi. Quella di fabbrica è \"password\".")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("Annulla") { dismiss() }
+                Button("Accedi") { onLogin(password); dismiss() }
+                    .disabled(password.isEmpty)
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)

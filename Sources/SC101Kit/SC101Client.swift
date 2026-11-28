@@ -16,7 +16,7 @@ public final class SC101Client: @unchecked Sendable {
         self.seqCounter = UInt16.random(in: 1...0x7ffe)
     }
 
-    private func nextSeq() -> UInt16 {
+    func nextSeq() -> UInt16 {
         seqLock.lock(); defer { seqLock.unlock() }
         seqCounter = (seqCounter + 1) & 0x7fff
         if seqCounter == 0 { seqCounter = 1 }
@@ -33,6 +33,8 @@ public final class SC101Client: @unchecked Sendable {
         public let freeBytes: UInt64
         public let volumeCount: Int
         public let label: String
+        /// Minutes of inactivity before the disk spins down; 0 = never.
+        public let standbyMinutes: Int?
     }
 
     public struct VolumeInfo: Sendable {
@@ -68,7 +70,7 @@ public final class SC101Client: @unchecked Sendable {
 
     // MARK: - Request/reply helper for single-packet commands
 
-    private func sendAndWait(_ packet: Data, to host: String, expectedCmd: UInt8, seq: UInt16, timeout: TimeInterval, retries: Int) throws -> [UInt8] {
+    func sendAndWait(_ packet: Data, to host: String, expectedCmd: UInt8, alsoAccept: UInt8? = nil, seq: UInt16, timeout: TimeInterval, retries: Int) throws -> [UInt8] {
         var lastError: Error = SC101Error.timeout
         for _ in 0...retries {
             let sock = try UDPSocket(boundInterface: interfaceName, port: 0, broadcast: host == "255.255.255.255")
@@ -85,7 +87,7 @@ public final class SC101Client: @unchecked Sendable {
                 let bytes = [UInt8](data)
                 guard bytes.count >= 4 else { continue }
                 let rseq = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
-                if rseq == seq, bytes[0] == expectedCmd {
+                if rseq == seq, bytes[0] == expectedCmd || bytes[0] == alsoAccept {
                     return bytes
                 }
             }
@@ -108,7 +110,8 @@ public final class SC101Client: @unchecked Sendable {
         let free = u48(b, 30) << 9
         let count = Int(b[41])
         let label = labelString(b, 46..<102)
-        return DiskInfo(firmwareVersion: fw, totalBytes: total, freeBytes: free, volumeCount: count, label: label)
+        let standby = b.count >= 0xc2 ? Int(b[0xc0]) << 8 | Int(b[0xc1]) : nil
+        return DiskInfo(firmwareVersion: fw, totalBytes: total, freeBytes: free, volumeCount: count, label: label, standbyMinutes: standby)
     }
 
     public func getVolumeInfo(rootIP: String, index: Int, timeout: TimeInterval = 2.0, retries: Int = 2) throws -> VolumeInfo {
@@ -166,10 +169,12 @@ public final class SC101Client: @unchecked Sendable {
     /// volume appears roughly 4 seconds later with its own DHCP address. Size is rounded down to
     /// a power-of-two number of MB, matching z-scan's own behaviour.
     @discardableResult
-    public func createVolume(rootIP: String, name: String, sizeMB: Int, waitForSettle: Bool = true) throws -> String {
+    public func createVolume(rootIP: String, name: String, sizeMB: Int, readPassword: String = "", writePassword: String = "",
+                             waitForSettle: Bool = true) throws -> String {
         guard sizeMB >= 1 else { throw SC101Error.invalidArgument("size must be >= 1 MB") }
         guard let ip = ipv4ToUInt32(rootIP) else { throw SC101Error.invalidArgument("bad ip \(rootIP)") }
 
+        let readToken = try sc101Token(readPassword), writeToken = try sc101Token(writePassword)
         let log2MB = Int(log2(Double(sizeMB)))
         let sectors: UInt64 = 1 << (log2MB + 11) // 2^(log2(MB)+11) 512-byte sectors == power-of-two MB
 
@@ -178,8 +183,11 @@ public final class SC101Client: @unchecked Sendable {
         for (i, byte) in Array(volumeID.utf8.prefix(64)).enumerated() { payload[i] = byte }
         let sectorBytes = withUnsafeBytes(of: sectors.bigEndian) { Array($0) } // 8 bytes; low 6 used
         for i in 0..<6 { payload[0x40 + i] = sectorBytes[2 + i] }
-        payload[0x5c] = 0 // read-token length
-        payload[0xdd] = 0 // write-token length
+        // Token lengths are in 4-byte words (verified 2026-11-28; a byte count is refused with 0x05).
+        payload[0x5c] = UInt8(readToken.count / 4)
+        for (i, byte) in readToken.enumerated() { payload[0x5d + i] = byte }
+        payload[0xdd] = UInt8(writeToken.count / 4)
+        for (i, byte) in writeToken.enumerated() { payload[0xde + i] = byte }
         for (i, byte) in Array(name.utf8.prefix(64)).enumerated() { payload[0x15e + i] = byte }
 
         let seq = nextSeq()
@@ -202,18 +210,15 @@ public final class SC101Client: @unchecked Sendable {
     /// a bare 28-byte header, cmd 0x0c, everything else zero, info low 5 bits = token length / 4,
     /// followed by the volume's write token (empty when the volume has no password).
     public static func removeVolumePacket(token: [UInt8] = []) -> Data {
-        var pkt = SC101Header(cmd: SC101Command.removeVolume, lenPower: 0, seq: 0, targetIP: 0, sector: 0,
-                              info: UInt8((token.count >> 2) & 0x1f)).encode()
-        pkt.append(contentsOf: token)
-        return pkt
+        SC101Header(cmd: SC101Command.removeVolume, lenPower: 0, seq: 0, targetIP: 0, sector: 0, token: token).encode()
     }
 
     /// Deletes a volume and ALL its data. Sent to the volume's own IP (not the root), port 20001.
     /// Success = reply 0x04 whose header IP (offset 16) is the volume IP; 0x05 = error ack. 5 tries, 1 s each, like z-scan.
     /// Verified 2026-11-27: deleted the 1 GiB test volume, acked at once.
-    public func deleteVolume(volumeIP: String) throws {
+    public func deleteVolume(volumeIP: String, writePassword: String = "") throws {
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
-        let pkt = Self.removeVolumePacket()
+        let pkt = Self.removeVolumePacket(token: try sc101Token(writePassword))
         let sock = try UDPSocket(boundInterface: interfaceName, port: 0, broadcast: false)
         defer { sock.close() }
         var sawError = false
@@ -247,6 +252,7 @@ public final class SC101Client: @unchecked Sendable {
         volumeIP: String,
         startSector: UInt64,
         sectorCount: UInt64,
+        password: String = "",
         maxChunkSectors: UInt64 = 32,
         window: Int = 16,
         timeout: TimeInterval = 0.4,
@@ -255,6 +261,7 @@ public final class SC101Client: @unchecked Sendable {
         guard sectorCount > 0 else { return Data() }
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
 
+        let token = try sc101Token(password)
         let chunks = splitIntoPowerOfTwoChunks(start: startSector, count: sectorCount, maxSectors: maxChunkSectors)
         var results = [UInt64: Data](minimumCapacity: chunks.count)
 
@@ -264,7 +271,7 @@ public final class SC101Client: @unchecked Sendable {
         func send(sector: UInt64, sectors: UInt64, seq: UInt16) throws {
             let length = Int(sectors) * 512
             let lenPower = UInt8(log2(Double(length)))
-            let hdr = SC101Header(cmd: SC101Command.get, lenPower: lenPower, seq: seq, targetIP: ip, sector: sector, info: 0)
+            let hdr = SC101Header(cmd: SC101Command.get, lenPower: lenPower, seq: seq, targetIP: ip, sector: sector, token: token)
             try sock.send(hdr.encode(), to: volumeIP, port: port)
         }
 
@@ -299,8 +306,9 @@ public final class SC101Client: @unchecked Sendable {
             let rseq = (UInt16(bytes[2]) << 8) | UInt16(bytes[3])
             guard let info = inflight[rseq] else { continue }
             let expectedLength = Int(info.sectors) * 512
-            guard bytes.count >= 28 + expectedLength else { continue }
-            results[info.sector] = Data(bytes[28..<(28 + expectedLength)])
+            let at = replyPayloadOffset(bytes) // the device echoes our token before the data
+            guard bytes.count >= at + expectedLength else { continue }
+            results[info.sector] = Data(bytes[at..<(at + expectedLength)])
             inflight.removeValue(forKey: rseq)
             if !pending.isEmpty {
                 let c = pending.removeFirst()
@@ -321,6 +329,7 @@ public final class SC101Client: @unchecked Sendable {
         volumeIP: String,
         startSector: UInt64,
         data: Data,
+        password: String = "",
         maxChunkSectors: UInt64 = 8,
         window: Int = 8,
         timeout: TimeInterval = 0.4,
@@ -330,6 +339,7 @@ public final class SC101Client: @unchecked Sendable {
         guard !data.isEmpty else { return }
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
 
+        let token = try sc101Token(password)
         let bytes = [UInt8](data)
         let totalSectors = UInt64(bytes.count / 512)
         let chunks = splitIntoPowerOfTwoChunks(start: startSector, count: totalSectors, maxSectors: maxChunkSectors)
@@ -344,7 +354,7 @@ public final class SC101Client: @unchecked Sendable {
         func send(sector: UInt64, sectors: UInt64, seq: UInt16) throws {
             let length = Int(sectors) * 512
             let lenPower = UInt8(log2(Double(length)))
-            let hdr = SC101Header(cmd: SC101Command.put, lenPower: lenPower, seq: seq, targetIP: ip, sector: sector, info: 0)
+            let hdr = SC101Header(cmd: SC101Command.put, lenPower: lenPower, seq: seq, targetIP: ip, sector: sector, token: token)
             let off = byteOffset[sector]!
             var pkt = hdr.encode()
             pkt.append(contentsOf: bytes[off..<(off + length)])

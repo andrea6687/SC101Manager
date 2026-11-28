@@ -13,7 +13,9 @@ Il Netgear SC101 (Zetera Z-SAN) è un disco di rete il cui software ufficiale ha
 - **Crea**, **inizializza** (formatta come Mac OS esteso) ed **elimina** volumi.
 - **Icona nella barra dei menu** per montare, aprire ed espellere senza aprire la finestra.
 - **Monta all'apertura**: i volumi scelti vengono montati appena si apre l'app.
-- **Rinomina** il disco come appare nel Finder.
+- **Rinomina** il disco come appare nel Finder e il volume sull'SC101.
+- **Password** come nello Storage Central Manager di Netgear: password di lettura e di scrittura per volume, password amministratore, volumi protetti montati senza riscriverle.
+- **Impostazioni disco**: nome del disco, standby, password amministratore. Opzione **Condiviso** per volume.
 - Strumento a riga di comando `sc101` per le stesse operazioni, più test di lettura e velocità.
 
 ## Schermate
@@ -48,7 +50,9 @@ Lo script compila l'app e la installa come `~/Applications/SC101 Manager.app` (f
 
 - Chiudendo la finestra l'app resta nella barra dei menu e i dischi restano montati. **Esci** (Cmd-Q) espelle tutti i dischi e chiude.
 - **Monta all'apertura** (casella sotto ogni volume): quel volume viene montato ogni volta che si apre l'app.
-- **Rinomina…** cambia il nome che vedi nel Finder. Il nome del volume sull'SC101 resta uguale.
+- **Rinomina…** cambia il nome che vedi nel Finder. **Proprietà…** (su un volume espulso) cambia il nome del volume sull'SC101, le password di lettura e scrittura e l'opzione **Condiviso**.
+- **Impostazioni disco…** cambia nome del disco, standby (mai, oppure da 10 a 480 minuti) e password amministratore. Quella di fabbrica è `password`; tenendo premuto il pulsante di reset dell'SC101 per più di 8 secondi torna quella. Se la password amministratore è stata cambiata altrove, l'app mostra **Accedi…**.
+- I volumi protetti da password hanno un lucchetto. L'app legge le loro password dall'SC101 con la password amministratore, quindi si montano come gli altri.
 - **Elimina…** (solo sui volumi non montati) cancella il volume e i suoi dati, dopo una conferma.
 
 ## Come funziona
@@ -67,6 +71,7 @@ Vedi la [sezione nel README inglese](README.md#command-line). L'interfaccia di r
 - **Non montare mai lo stesso volume da due computer insieme**: Mac OS esteso non è un file system condiviso e i dati si danneggerebbero.
 - **Inizializza…** ed **Elimina…** distruggono i dati del volume. Fai prima un backup.
 - I volumi creati dal vecchio software Windows in NTFS o FAT si montano solo se macOS legge quel formato; NTFS su macOS è in sola lettura.
+- Non fatti: aggiornamento firmware (la 4.23.0 è l'ultima versione e un aggiornamento fallito può rendere inutilizzabile il dispositivo), **Aggiungi capacità** (estendere un volume nello spazio libero) e **mirroring** (serve un secondo disco nell'SC101).
 - Provato su un SC101 con firmware 4.23.0. Altri dispositivi Z-SAN (es. SC101T) potrebbero funzionare ma non sono stati provati.
 - L'app è firmata in locale, non autenticata da Apple: funziona sul Mac che l'ha compilata.
 

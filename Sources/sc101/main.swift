@@ -6,11 +6,19 @@ func printUsage() {
     Usage:
       sc101 list [INTERFACE]
       sc101 info [ROOT_IP] [INTERFACE]
-      sc101 create ROOT_IP NAME SIZE_MB [INTERFACE]
+      sc101 create ROOT_IP NAME SIZE_MB [INTERFACE] [--read-password P] [--write-password P]
+      sc101 disk ROOT_IP [--name NAME] [--standby MINUTES] [--new-admin-password P]
+      sc101 volume ROOT_IP VOLUME_IP       show a volume's record (name, id, passwords, flags)
+      sc101 volset ROOT_IP VOLUME_IP [--name NAME] [--read-password P] [--write-password P] [--shared on|off]
+      sc101 checkpw IP PASSWORD            admin password on a root IP, write password on a volume IP
       sc101 read VOLUME_IP SECTOR COUNT [INTERFACE]
       sc101 bench VOLUME_IP [SIZE_MB] [INTERFACE]
       sc101 serve VOLUME [PORT]            NFS bridge only (VOLUME = label or IP)
       sc101 mount VOLUME [--format LABEL]  mount as a disk until Ctrl-C (--format ERASES the volume)
+
+    Passwords: SC101_ADMIN_PW is the admin password (default "password"); SC101_READ_PW and
+    SC101_WRITE_PW are a protected volume's passwords for read, bench, delete, serve and mount.
+    An empty value ("") removes a volume password. --standby 0 = never, otherwise 10-480 minutes.
 
     INTERFACE defaults to auto (the one an SC101 answers on). VOLUME_IP is a volume's own resolved IP (see 'sc101 info').
     """)
@@ -21,8 +29,21 @@ func looksLikeIPv4(_ s: String) -> Bool {
     return parts.count == 4 && parts.allSatisfy { UInt16($0) != nil }
 }
 
+/// Value of `--name VALUE` options; they are removed from `args` so positional parsing is unchanged.
+var options: [String: String] = [:]
+var args: [String] = []
+do {
+    var it = CommandLine.arguments.makeIterator()
+    while let a = it.next() {
+        if a.hasPrefix("--"), a != "--format", let v = it.next() { options[String(a.dropFirst(2))] = v } else { args.append(a) }
+    }
+}
+let env = ProcessInfo.processInfo.environment
+let adminPassword = env["SC101_ADMIN_PW"] ?? "password"
+let readPassword = env["SC101_READ_PW"] ?? ""
+let writePassword = env["SC101_WRITE_PW"] ?? ""
+
 setlinebuf(stdout)
-let args = CommandLine.arguments
 guard args.count >= 2 else { printUsage(); exit(1) }
 let cmd = args[1]
 
@@ -84,7 +105,8 @@ do {
         let iface = SC101Client.interface(for: args.count > 5 ? args[5] : nil)
         let client = SC101Client(interfaceName: iface)
         print("creating volume '\(name)' (\(sizeMB) MB requested, rounded to a power of two) on \(rootIP) ...")
-        let id = try client.createVolume(rootIP: rootIP, name: name, sizeMB: sizeMB)
+        let id = try client.createVolume(rootIP: rootIP, name: name, sizeMB: sizeMB,
+                                         readPassword: options["read-password"] ?? "", writePassword: options["write-password"] ?? "")
         print("sent (device does not ack this command). volume id \(id).")
         print("waited ~4s for it to settle; check with: sc101 info \(rootIP) \(iface)")
 
@@ -94,8 +116,46 @@ do {
             print("usage: SC101_ALLOW_DELETE=1 sc101 delete VOLUME_IP [iface]"); exit(1)
         }
         let client = SC101Client(interfaceName: SC101Client.interface(for: args.count > 3 ? args[3] : nil))
-        try client.deleteVolume(volumeIP: args[2])
+        try client.deleteVolume(volumeIP: args[2], writePassword: writePassword)
         print("volume \(args[2]) deleted")
+
+    case "disk":
+        guard args.count >= 3 else { printUsage(); exit(1) }
+        let client = SC101Client(interfaceName: SC101Client.interface(for: env["SC101_IF"]))
+        let standby = try options["standby"].map { v -> Int in
+            guard let m = Int(v) else { throw SC101Error.invalidArgument("--standby \(v)") }
+            return m
+        }
+        if options["name"] != nil || standby != nil || options["new-admin-password"] != nil {
+            try client.setDiskInfo(rootIP: args[2], adminPassword: adminPassword, label: options["name"],
+                                   newAdminPassword: options["new-admin-password"], standbyMinutes: standby)
+            print("disk settings changed")
+        }
+        let d = try client.getDiskInfo(rootIP: args[2])
+        print("name '\(d.label)'  standby \(d.standbyMinutes.map { $0 == 0 ? "never" : "\($0) min" } ?? "?")")
+
+    case "volume", "volset":
+        guard args.count >= 4 else { printUsage(); exit(1) }
+        let client = SC101Client(interfaceName: SC101Client.interface(for: env["SC101_IF"]))
+        var r = try client.readVolumeRecord(rootIP: args[2], volumeIP: args[3], adminPassword: adminPassword)
+        if cmd == "volset" {
+            r = try client.updateVolumeRecord(rootIP: args[2], volumeIP: args[3], volumeID: r.volumeID, adminPassword: adminPassword) { rec in
+                if let n = options["name"] { rec.name = n }
+                if let p = options["read-password"] { rec.readPassword = p }
+                if let p = options["write-password"] { rec.writePassword = p }
+                if let sh = options["shared"] { rec.isShared = sh == "on" }
+            }
+            print("volume settings changed")
+        }
+        print("name '\(r.name)'  id \(r.volumeID)")
+        print("read password \(r.readPassword.isEmpty ? "none" : "set")  write password \(r.writePassword.isEmpty ? "none" : "set")  shared \(r.isShared ? "on" : "off")  flags 0x\(String(r.flags, radix: 16))")
+
+    case "checkpw":
+        guard args.count >= 4 else { printUsage(); exit(1) }
+        let client = SC101Client(interfaceName: SC101Client.interface(for: env["SC101_IF"]))
+        let ok = try client.checkPassword(ip: args[2], password: args[3])
+        print(ok ? "password correct" : "password wrong")
+        exit(ok ? 0 : 2)
 
     case "read":
         guard args.count >= 5 else { printUsage(); exit(1) }
@@ -103,7 +163,7 @@ do {
         guard let sector = UInt64(args[3]), let count = UInt64(args[4]) else { printUsage(); exit(1) }
         let iface = SC101Client.interface(for: args.count > 5 ? args[5] : nil)
         let client = SC101Client(interfaceName: iface)
-        let data = try client.readSectors(volumeIP: volIP, startSector: sector, sectorCount: count)
+        let data = try client.readSectors(volumeIP: volIP, startSector: sector, sectorCount: count, password: readPassword)
         FileHandle.standardOutput.write(data)
 
     case "bench":
@@ -115,10 +175,9 @@ do {
         let sectors = UInt64(sizeMB) * 1024 * 1024 / 512
         FileHandle.standardError.write("reading \(sizeMB) MB (\(sectors) sectors) from \(volIP) ...\n".data(using: .utf8)!)
         let start = Date()
-        let env = ProcessInfo.processInfo.environment
         let window = Int(env["SC101_WINDOW"] ?? "") ?? 16
         let chunk = UInt64(env["SC101_CHUNK"] ?? "") ?? 32
-        let data = try client.readSectors(volumeIP: volIP, startSector: 0, sectorCount: sectors, maxChunkSectors: chunk, window: window)
+        let data = try client.readSectors(volumeIP: volIP, startSector: 0, sectorCount: sectors, password: readPassword, maxChunkSectors: chunk, window: window)
         let elapsed = Date().timeIntervalSince(start)
         let mbps = Double(data.count) / 1_000_000 / elapsed
         print(String(format: "read %d bytes in %.2fs = %.2f MB/s (window %d, chunk %d KB)", data.count, elapsed, mbps, window, Int(chunk) / 2))
@@ -126,7 +185,7 @@ do {
     case "serve", "mount":
         guard args.count >= 3 else { printUsage(); exit(1) }
         let client = SC101Client(interfaceName: SC101Client.interface(for: ProcessInfo.processInfo.environment["SC101_IF"]))
-        let m = try SC101Mounter.find(args[2], client: client)
+        let m = try SC101Mounter.find(args[2], client: client, readPassword: readPassword, writePassword: writePassword)
         m.bridge.onError = { FileHandle.standardError.write("I/O error: \($0)\n".data(using: .utf8)!) }
         if cmd == "serve" {
             try m.bridge.start(port: args.count > 3 ? UInt16(args[3]) ?? 0 : 0)

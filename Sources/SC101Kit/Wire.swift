@@ -15,6 +15,35 @@ public enum SC101Command {
     /// Deletes the volume the packet is sent to (z-scan "removePartition"). Ack is putReply (0x04), 0x05 = error.
     public static let removeVolume: UInt8 = 0x0c
     public static let errorReply: UInt8 = 0x05
+    /// Reads a volume's 512-byte record (name, id, read/write tokens, attributes). Sent to the root with
+    /// header IP = volume IP and the admin token. Reply is `recordReply`.
+    public static let readRecord: UInt8 = 0x14
+    /// Writes a volume record read with `lockRecord`. Header IP = volume IP, admin token, 512-byte record.
+    public static let writeRecord: UInt8 = 0x15
+    /// Rewrites the root's name and admin token together (prefer `setDiskInfo`).
+    public static let writeRootInfo: UInt8 = 0x16
+    /// Same as `readRecord`, but locks the record for a following `writeRecord`.
+    public static let lockRecord: UInt8 = 0x17
+    public static let recordReply: UInt8 = 0x18
+    /// Checks the token in the header: the admin password on a root, the write password on a volume.
+    /// `putReply` (0x04) = right, `errorReply` (0x05) = wrong.
+    public static let authenticate: UInt8 = 0x26
+    /// Sets the disk label, the admin password and/or the standby time on a root (z-SAN SetDiskInfo).
+    public static let setDiskInfo: UInt8 = 0x28
+}
+
+/// A PSAN password as sent on the wire: its UTF-8 bytes, zero-padded to a multiple of 4, at most
+/// 124 bytes (31 four-byte words; the length travels in words in 5 bits).
+public func sc101Token(_ password: String) throws -> [UInt8] {
+    var t = Array(password.utf8)
+    guard t.count <= 124 else { throw SC101Error.invalidArgument("password longer than 124 bytes") }
+    while t.count % 4 != 0 { t.append(0) }
+    return t
+}
+
+/// Offset of the payload in a reply: the device echoes the request's token right after the header.
+func replyPayloadOffset(_ reply: [UInt8]) -> Int {
+    reply.count > 0x1b ? SC101Header.size + Int(reply[0x1b] & 0x1f) * 4 : SC101Header.size
 }
 
 public enum SC101Error: Error, CustomStringConvertible {
@@ -43,8 +72,15 @@ struct SC101Header {
     var targetIP: UInt32
     var sector: UInt64
     var info: UInt8
+    /// Password token sent right after the header; byte 27 then carries its length in 4-byte words.
+    var token: [UInt8] = []
 
     static let size = 28
+
+    init(cmd: UInt8, lenPower: UInt8, seq: UInt16, targetIP: UInt32, sector: UInt64, info: UInt8 = 0, token: [UInt8] = []) {
+        self.cmd = cmd; self.lenPower = lenPower; self.seq = seq; self.targetIP = targetIP
+        self.sector = sector; self.info = info; self.token = token
+    }
 
     func encode() -> Data {
         var b = [UInt8](repeating: 0, count: SC101Header.size)
@@ -65,8 +101,8 @@ struct SC101Header {
         b[24] = UInt8((lowSector >> 8) & 0xff)
         b[25] = UInt8(lowSector & 0xff)
         b[26] = 0
-        b[27] = info
-        return Data(b)
+        b[27] = token.isEmpty ? info : (info & 0xe0) | UInt8((token.count / 4) & 0x1f)
+        return Data(b + token)
     }
 }
 

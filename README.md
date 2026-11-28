@@ -13,7 +13,9 @@ The Netgear SC101 (Zetera Z-SAN) is a network storage box whose official softwar
 - **Create**, **initialize** (format as Mac OS Extended) and **delete** volumes.
 - **Menu bar icon** to mount, open and eject without opening the window.
 - **Mount on launch**: chosen volumes are mounted as soon as the app opens.
-- **Rename** the disk as it appears in Finder.
+- **Rename** the disk as it appears in Finder, and rename the volume on the SC101.
+- **Passwords** like Netgear's Storage Central Manager: read and write passwords per volume, the admin password, protected volumes mounted without retyping.
+- **Disk settings**: disk name, standby time, admin password. **Shared** flag per volume.
 - `sc101` command-line tool for the same operations, plus read and speed tests.
 
 ## Screenshots
@@ -50,7 +52,9 @@ The script builds the app and installs it as `~/Applications/SC101 Manager.app` 
 
 - Closing the window keeps the app in the menu bar and the disks mounted. **Esci** (Cmd-Q) ejects every disk and quits.
 - **Monta all'apertura** (checkbox under each volume): that volume is mounted every time the app opens.
-- **Rinomina…** changes the name shown in Finder. The volume's name on the SC101 stays the same.
+- **Rinomina…** changes the name shown in Finder. **Proprietà…** (on an ejected volume) changes the volume's name on the SC101, its read and write passwords and the **Condiviso** (shared) flag.
+- **Impostazioni disco…** changes the disk name, the standby time (never, or 10 to 480 minutes) and the admin password. The factory admin password is `password`; holding the SC101's reset button for more than 8 seconds restores it. If the admin password was changed elsewhere, the app shows **Accedi…**.
+- Password-protected volumes show a lock. The app reads their passwords from the SC101 with the admin password, so they mount like any other volume.
 - **Elimina…** (only on volumes that aren't mounted) deletes the volume and its data, after a confirmation.
 
 ## How it works
@@ -64,7 +68,11 @@ Speed is limited by the SC101: about 4 MB/s read and 3 MB/s write over Wi-Fi.
 ```text
 sc101 list [INTERFACE]
 sc101 info [ROOT_IP] [INTERFACE]
-sc101 create ROOT_IP NAME SIZE_MB [INTERFACE]
+sc101 create ROOT_IP NAME SIZE_MB [INTERFACE] [--read-password P] [--write-password P]
+sc101 disk ROOT_IP [--name NAME] [--standby MINUTES] [--new-admin-password P]
+sc101 volume ROOT_IP VOLUME_IP       show a volume's record (name, id, passwords, flags)
+sc101 volset ROOT_IP VOLUME_IP [--name NAME] [--read-password P] [--write-password P] [--shared on|off]
+sc101 checkpw IP PASSWORD            admin password on a root IP, write password on a volume IP
 sc101 read VOLUME_IP SECTOR COUNT [INTERFACE]
 sc101 bench VOLUME_IP [SIZE_MB] [INTERFACE]
 sc101 serve VOLUME [PORT]            NFS bridge only (VOLUME = label or IP)
@@ -72,7 +80,7 @@ sc101 mount VOLUME [--format LABEL]  mount as a disk until Ctrl-C (--format ERAS
 SC101_ALLOW_DELETE=1 sc101 delete VOLUME_IP
 ```
 
-The network interface is detected automatically; pass e.g. `en0` to force one.
+The network interface is detected automatically; pass e.g. `en0` to force one. `SC101_ADMIN_PW` is the admin password (default `password`); `SC101_READ_PW` and `SC101_WRITE_PW` are a protected volume's passwords for `read`, `bench`, `delete`, `serve` and `mount`.
 
 ## Limitations and safety
 
@@ -80,6 +88,7 @@ The network interface is detected automatically; pass e.g. `en0` to force one.
 - **Never mount the same volume from two computers at once**: Mac OS Extended is not a shared file system and the data would be damaged.
 - **Inizializza…** and **Elimina…** destroy the data on that volume. Back up first.
 - Volumes created by the old Windows software with NTFS or FAT can be mounted only if macOS can read that format; NTFS is read-only on macOS.
+- Not done: firmware upload (4.23.0 is the last release, and a failed upload can brick the device), **Add Capacity** (growing a volume across free space) and **mirroring** (needs a second disk in the SC101).
 - Tested on one SC101 with firmware 4.23.0. Other Z-SAN devices (e.g. SC101T) may work but haven't been tested.
 - The app is signed locally, not notarized: it runs on the Mac that built it.
 
@@ -95,7 +104,7 @@ swift test                       # offline tests only
 SC101_LIVE=1 swift test          # + device tests (they write ONLY to a volume labelled "test")
 ```
 
-- `Sources/SC101Kit`: protocol client (discovery, volume list, resolve, create, delete, pipelined sector I/O), NFS bridge and mounter.
+- `Sources/SC101Kit`: protocol client (discovery, volume list, resolve, create, delete, pipelined sector I/O, passwords and administration in `SC101Admin.swift`), NFS bridge and mounter.
 - `Sources/sc101`: command-line tool.
 - `Sources/SC101ManagerApp`: SwiftUI app. `App/Info.plist` is its bundle Info.plist.
 - `Icon/make_icon.swift` draws the icon; `assets/make_hero.swift` builds `assets/hero.png`.
@@ -114,9 +123,16 @@ Live tests write only to a 1 GiB volume labelled `test` (`SC101_TEST_VOL_LABEL`)
 
 From Zetera `z-scan.exe` `removePartition`: a bare 28-byte header, command `0x0c`, all other bytes zero (byte 27 low 5 bits = token length / 4, token appended; empty without a password), sent to the **volume's own IP**, UDP 20001. Success: reply `0x04` whose IP at offset 16 is the volume IP; `0x05` = error. z-scan retries 5 times, 1 s apart.
 
-### Rename
+### Passwords and administration (verified 2026-11-28, firmware 4.23.0)
 
-No command is known to rename a volume on the SC101, and rewriting its volume table blind could damage other volumes. **Rinomina…** therefore renames the file system (`diskutil rename`), i.e. the name in Finder and `/Volumes`.
+- **Token:** a password travels as its plain bytes, zero-padded to a multiple of 4, right after the 28-byte header; byte 27 low 5 bits = its length in 4-byte words. Replies echo the token, so their payload starts at `28 + (reply[27] & 0x1f) * 4`. A volume with passwords answers GET only with its read token and PUT/delete only with its write token; a wrong token gets no reply.
+- **`0x26` authenticate:** to a root, checks the admin password; to a volume, its write password. `0x04` = right, `0x05` = wrong.
+- **`0x14` / `0x17` read volume record** (`0x17` also locks it): sent to the root, header IP = volume IP, admin token. Reply `0x18` with a 512-byte record: name (UTF-8) at 0, volume id at `0x80`, read-token length in words at `0xc3` (low 5 bits) and token at `0xc4`, write token the same at `0x143`/`0x144`, attribute flags at `0x1de` (owned 1, shared 2, more spans 4, written 8, more stripes `0x10`).
+- **`0x15` write volume record:** after a `0x17`, same header, len_power 9, the 512-byte record. Name and passwords change at once.
+- **`0x28` SetDiskInfo:** to the root, admin token, 512 bytes: `u32` 1 at 0 + UTF-16LE label at 4; `u16` 1 at `0x84` + new admin token (length in words at `0x87`, token at `0x88`); `u32` 1 at `0x104` + standby minutes (`u16`) at `0x10a`. GET of root sector 0 shows the standby minutes at payload `0xc0`.
+- **Create volume** accepts passwords: read-token length in words at `0x5c`, token at `0x5d`; write token at `0xdd`/`0xde`.
+
+**Rinomina…** renames the file system (`diskutil rename`); **Proprietà…** renames the volume on the SC101 (record write).
 
 ## Notes
 

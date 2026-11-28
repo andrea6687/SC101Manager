@@ -69,10 +69,16 @@ public final class NFSBridge: @unchecked Sendable {
     /// Called with a short line for every I/O error, for logging.
     public var onError: (@Sendable (String) -> Void)?
 
-    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64) {
+    /// The volume's read and write passwords ("" when it has none).
+    private let readPassword: String
+    private let writePassword: String
+
+    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, readPassword: String = "", writePassword: String = "") {
         self.client = client
         self.volumeIP = volumeIP
         self.sizeBytes = sizeBytes
+        self.readPassword = readPassword
+        self.writePassword = writePassword
     }
 
     // MARK: TCP listener
@@ -329,7 +335,7 @@ public final class NFSBridge: @unchecked Sendable {
     private func readBytes(offset: UInt64, length: Int) throws -> [UInt8] {
         guard length > 0 else { return [] }
         let first = offset / 512, last = (offset + UInt64(length) + 511) / 512
-        let data = try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first, window: 8)
+        let data = try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first, password: readPassword, window: 8)
         let skip = Int(offset - first * 512)
         return Array(data[(data.startIndex + skip)..<(data.startIndex + skip + length)])
     }
@@ -341,11 +347,11 @@ public final class NFSBridge: @unchecked Sendable {
         let skip = Int(offset - first * 512)
         var buf: [UInt8]
         if skip != 0 || (offset + UInt64(data.count)) % 512 != 0 {
-            buf = [UInt8](try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first))
+            buf = [UInt8](try client.readSectors(volumeIP: volumeIP, startSector: first, sectorCount: last - first, password: readPassword))
         } else {
             buf = [UInt8](repeating: 0, count: Int(last - first) * 512)
         }
         buf.replaceSubrange(skip..<(skip + data.count), with: data)
-        try client.writeSectors(volumeIP: volumeIP, startSector: first, data: Data(buf), maxChunkSectors: 32, window: 16)
+        try client.writeSectors(volumeIP: volumeIP, startSector: first, data: Data(buf), password: writePassword, maxChunkSectors: 32, window: 16)
     }
 }

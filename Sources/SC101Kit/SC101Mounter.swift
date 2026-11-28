@@ -8,9 +8,14 @@ public final class SC101Mounter: @unchecked Sendable {
     public let name: String
     public let nfsDir: URL
     public private(set) var disk: String?       // e.g. "disk7"
+    /// Attach the disk read-only (the volume has a write password that was not given).
+    public let readOnly: Bool
 
-    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, name: String) {
-        bridge = NFSBridge(client: client, volumeIP: volumeIP, sizeBytes: sizeBytes)
+    public init(client: SC101Client, volumeIP: String, sizeBytes: UInt64, name: String,
+                readPassword: String = "", writePassword: String = "", readOnly: Bool = false) {
+        bridge = NFSBridge(client: client, volumeIP: volumeIP, sizeBytes: sizeBytes,
+                           readPassword: readPassword, writePassword: writePassword)
+        self.readOnly = readOnly
         self.name = name
         let safe = name.map { $0.isLetter || $0.isNumber ? $0 : "_" }
         nfsDir = FileManager.default.homeDirectoryForCurrentUser
@@ -18,11 +23,13 @@ public final class SC101Mounter: @unchecked Sendable {
     }
 
     /// Finds a volume by label or IP on the first root that answers, and builds a mounter for it.
-    public static func find(_ nameOrIP: String, client: SC101Client) throws -> SC101Mounter {
+    public static func find(_ nameOrIP: String, client: SC101Client, readPassword: String = "", writePassword: String = "",
+                            readOnly: Bool = false) throws -> SC101Mounter {
         guard let root = try client.discover().first else { throw SC101Error.notFound("no SC101 on \(client.interfaceName)") }
         for (v, ip) in try client.listVolumes(rootIP: root.ip) where v.label == nameOrIP || ip == nameOrIP {
             guard let ip else { throw SC101Error.notFound("volume \(v.label) did not resolve") }
-            return SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label)
+            return SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label,
+                                readPassword: readPassword, writePassword: writePassword, readOnly: readOnly)
         }
         throw SC101Error.notFound("volume \(nameOrIP)")
     }
@@ -59,8 +66,7 @@ public final class SC101Mounter: @unchecked Sendable {
             ])
             let plist = try Self.run("/usr/bin/hdiutil", [
                 "attach", "-imagekey", "diskimage-class=CRawDiskImage", "-nomount", "-plist",
-                nfsDir.appendingPathComponent(NFSBridge.fileName).path,
-            ])
+            ] + (readOnly ? ["-readonly"] : []) + [nfsDir.appendingPathComponent(NFSBridge.fileName).path])
             guard let d = Self.wholeDisk(fromPlist: plist) else { throw SC101Error.malformedReply("hdiutil gave no disk") }
             disk = d
             _ = try? Self.run("/usr/sbin/diskutil", ["mountDisk", d]) // fine to fail on a blank volume
@@ -80,7 +86,7 @@ public final class SC101Mounter: @unchecked Sendable {
     }
 
     /// Renames the file system mounted at `mountPoint` (the name Finder shows). The SC101's own
-    /// volume label is not touched: no rename command is known for the device.
+    /// volume name is changed separately, with `SC101Client.updateVolumeRecord`.
     public func rename(mountPoint: String, to newName: String) throws {
         guard disk != nil else { throw SC101Error.invalidArgument("not attached") }
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)

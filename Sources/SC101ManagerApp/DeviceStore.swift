@@ -17,6 +17,13 @@ final class DeviceStore: ObservableObject {
     @Published var statusMessage = "Cerca il dispositivo sulla rete locale…"
     @Published var isCreating = false
 
+    /// The root's admin password (factory default "password"), saved in the Keychain once it works.
+    @Published private(set) var adminPassword = Keychain.read("admin") ?? "password"
+    /// nil = not checked yet; false = the device refused it, so the volume settings cannot be read.
+    @Published var adminOK: Bool?
+    /// Each volume's record (name, read/write passwords, flags) by volume id, read with the admin password.
+    @Published var records: [String: SC101VolumeRecord] = [:]
+
     /// Volumes (by volume id) mounted on their own when the app finds the SC101. Saved across launches.
     @Published private(set) var autoMount: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "autoMountVolumeIDs") ?? [])
     /// Volumes already auto-mounted this launch, so a manual Espelli is not undone by the next Aggiorna.
@@ -37,6 +44,7 @@ final class DeviceStore: ObservableObject {
         isLoading = true
         statusMessage = "Ricerca SC101 sulla rete locale…"
         var client = self.client
+        let admin = adminPassword
         Task.detached {
             do {
                 // Right after launch macOS may still be checking the Local Network permission and the
@@ -68,19 +76,32 @@ final class DeviceStore: ObservableObject {
                         vols.append((v, ip))
                     }
                 }
-                await self.apply(rootIP: root.ip, disk: disk, volumes: vols, interfaceName: client.interfaceName)
+                // The record of each volume holds its passwords: read it so protected volumes mount without asking.
+                let ok = try? client.checkPassword(ip: root.ip, password: admin)
+                var recs: [String: SC101VolumeRecord] = [:]
+                if ok == true {
+                    for (v, ip) in vols {
+                        guard let ip else { continue }
+                        recs[v.volumeID] = try? client.readVolumeRecord(rootIP: root.ip, volumeIP: ip, adminPassword: admin)
+                    }
+                }
+                await self.apply(rootIP: root.ip, disk: disk, volumes: vols, interfaceName: client.interfaceName,
+                                 adminOK: ok, records: recs)
             } catch {
                 await self.handleError(error)
             }
         }
     }
 
-    private func apply(rootIP: String, disk: SC101Client.DiskInfo, volumes: [(SC101Client.VolumeInfo, String?)], interfaceName: String) {
+    private func apply(rootIP: String, disk: SC101Client.DiskInfo, volumes: [(SC101Client.VolumeInfo, String?)], interfaceName: String,
+                       adminOK: Bool?, records: [String: SC101VolumeRecord]) {
         self.interfaceName = interfaceName
+        self.adminOK = adminOK
+        self.records = records
         self.rootIP = rootIP
         self.disk = disk
         self.volumes = volumes
-        self.statusMessage = "Aggiornato."
+        self.statusMessage = adminOK == false ? "Password amministratore errata: premi Accedi…" : "Aggiornato."
         self.isLoading = false
         for (v, ip) in volumes where autoMount.contains(v.volumeID) && !autoMountTried.contains(v.volumeID) {
             autoMountTried.insert(v.volumeID)
@@ -98,14 +119,15 @@ final class DeviceStore: ObservableObject {
         isLoading = false
     }
 
-    func createVolume(name: String, sizeMB: Int) {
+    func createVolume(name: String, sizeMB: Int, readPassword: String = "", writePassword: String = "") {
         guard let rootIP, !isCreating else { return }
         isCreating = true
         statusMessage = "Creazione volume '\(name)' (\(sizeMB) MB)…"
         let client = self.client
         Task.detached {
             do {
-                _ = try client.createVolume(rootIP: rootIP, name: name, sizeMB: sizeMB)
+                _ = try client.createVolume(rootIP: rootIP, name: name, sizeMB: sizeMB,
+                                            readPassword: readPassword, writePassword: writePassword)
                 await MainActor.run {
                     self.statusMessage = "Volume '\(name)' creato."
                     self.isCreating = false
@@ -126,7 +148,9 @@ final class DeviceStore: ObservableObject {
         guard mounters[v.volumeID] == nil, !busy.contains(v.volumeID) else { return }
         busy.insert(v.volumeID)
         statusMessage = "Montaggio di '\(v.label)'…"
-        let m = SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label)
+        let r = records[v.volumeID]
+        let m = SC101Mounter(client: client, volumeIP: ip, sizeBytes: v.sizeBytes, name: v.label,
+                             readPassword: r?.readPassword ?? "", writePassword: r?.writePassword ?? "")
         Task.detached {
             do {
                 try m.mount()
@@ -214,9 +238,10 @@ final class DeviceStore: ObservableObject {
         busy.insert(v.volumeID)
         statusMessage = "Eliminazione di '\(v.label)'…"
         let client = self.client
+        let writePassword = records[v.volumeID]?.writePassword ?? ""
         Task.detached {
             do {
-                try client.deleteVolume(volumeIP: ip)
+                try client.deleteVolume(volumeIP: ip, writePassword: writePassword)
                 await MainActor.run {
                     self.busy.remove(v.volumeID)
                     self.statusMessage = "'\(v.label)' eliminato."
@@ -228,6 +253,75 @@ final class DeviceStore: ObservableObject {
                     self.statusMessage = "Eliminazione non riuscita: \(error)"
                 }
             }
+        }
+    }
+
+    // MARK: Administration (as Netgear's Storage Central Manager)
+
+    /// Runs `work` off the main thread, then shows `done` or the error and reloads the device.
+    /// `work` returns the admin password to use from now on, when it changed.
+    private func runAdmin(_ start: String, done: String, failed: String, _ work: @escaping @Sendable (SC101Client) throws -> String?) {
+        guard !isLoading else { return }
+        isLoading = true
+        statusMessage = start
+        let client = self.client
+        Task.detached {
+            do {
+                let newAdmin = try work(client)
+                await MainActor.run {
+                    if let newAdmin { self.saveAdminPassword(newAdmin) }
+                    self.isLoading = false
+                    self.statusMessage = done
+                    self.refresh()
+                }
+            } catch {
+                await MainActor.run { self.isLoading = false; self.statusMessage = "\(failed): \(error)" }
+            }
+        }
+    }
+
+    /// Checks an admin password on the device; when it is right it is kept (Keychain) and used from now on.
+    func logIn(adminPassword pw: String) {
+        guard let rootIP else { return }
+        runAdmin("Verifica password amministratore…", done: "Accesso riuscito.", failed: "Accesso non riuscito") { client in
+            guard try client.checkPassword(ip: rootIP, password: pw) else {
+                throw SC101Error.invalidArgument("password amministratore errata")
+            }
+            return pw
+        }
+    }
+
+    private func saveAdminPassword(_ pw: String) {
+        adminPassword = pw
+        Keychain.write(pw, for: "admin")
+    }
+
+    /// Disk name, standby time and (optionally) a new admin password, in one SetDiskInfo command.
+    func saveDiskSettings(name: String, standbyMinutes: Int, newAdminPassword: String?) {
+        guard let rootIP, let disk else { return }
+        let admin = adminPassword
+        let label = name == disk.label ? nil : name
+        let standby = standbyMinutes == disk.standbyMinutes ? nil : standbyMinutes
+        guard label != nil || standby != nil || newAdminPassword != nil else { return }
+        runAdmin("Salvataggio impostazioni disco…", done: "Impostazioni disco salvate.", failed: "Salvataggio non riuscito") { client in
+            try client.setDiskInfo(rootIP: rootIP, adminPassword: admin, label: label,
+                                   newAdminPassword: newAdminPassword, standbyMinutes: standby)
+            return newAdminPassword
+        }
+    }
+
+    /// Changes a volume's name on the SC101, its read/write passwords and its Shared flag.
+    func saveVolumeSettings(_ v: SC101Client.VolumeInfo, ip: String, name: String, readPassword: String, writePassword: String, shared: Bool) {
+        guard let rootIP, mounters[v.volumeID] == nil else { return }
+        let admin = adminPassword
+        runAdmin("Salvataggio proprietà di '\(v.label)'…", done: "Proprietà di '\(name)' salvate.", failed: "Salvataggio non riuscito") { client in
+            try client.updateVolumeRecord(rootIP: rootIP, volumeIP: ip, volumeID: v.volumeID, adminPassword: admin) { r in
+                r.name = name
+                r.readPassword = readPassword
+                r.writePassword = writePassword
+                r.isShared = shared
+            }
+            return nil
         }
     }
 
