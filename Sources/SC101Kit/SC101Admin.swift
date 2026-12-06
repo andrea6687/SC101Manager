@@ -35,14 +35,16 @@ public struct SC101VolumeRecord: Sendable, Equatable {
 
     public var volumeID: String { utf8Field(0x80, 64) }
 
-    public var readPassword: String {
-        get { token(at: 0xc3) }
-        set { setToken(at: 0xc3, newValue) }
+    public var readPassword: String { token(at: 0xc3) }
+
+    public var writePassword: String { token(at: 0x143) }
+
+    public mutating func setReadPassword(_ password: String) throws {
+        setToken(at: 0xc3, try SC101Token(password))
     }
 
-    public var writePassword: String {
-        get { token(at: 0x143) }
-        set { setToken(at: 0x143, newValue) }
+    public mutating func setWritePassword(_ password: String) throws {
+        setToken(at: 0x143, try SC101Token(password))
     }
 
     public var flags: UInt8 {
@@ -65,17 +67,15 @@ public struct SC101VolumeRecord: Sendable, Equatable {
         for i in 0..<len { raw[at + i] = i < bytes.count ? bytes[i] : 0 }
     }
 
-    /// Length byte (low 5 bits = length in 4-byte words), then up to 124 bytes of token.
+    /// Length byte (low 5 bits = length in 4-byte words), then up to `SC101Token.maxBytes` bytes of token.
     private func token(at off: Int) -> String {
-        let n = min(Int(raw[off] & 0x1f) * 4, 124)
+        let n = min(Int(raw[off] & 0x1f) * 4, SC101Token.maxBytes)
         return utf8Field(off + 1, n)
     }
 
-    private mutating func setToken(at off: Int, _ password: String) {
-        var t = Array(password.utf8.prefix(124)) // callers check the length first (see updateVolumeRecord)
-        while t.count % 4 != 0 { t.append(0) }
-        raw[off] = (raw[off] & 0xe0) | UInt8(t.count / 4)
-        setField(off + 1, 124, t)
+    private mutating func setToken(at off: Int, _ token: SC101Token) {
+        raw[off] = (raw[off] & 0xe0) | token.wordCount
+        setField(off + 1, SC101Token.maxBytes, token.bytes)
     }
 }
 
@@ -88,7 +88,7 @@ extension SC101Client {
         guard let addr = ipv4ToUInt32(ip) else { throw SC101Error.invalidArgument("bad ip \(ip)") }
         let seq = nextSeq()
         let pkt = SC101Header(cmd: SC101Command.authenticate, lenPower: 0, seq: seq, targetIP: addr, sector: 0,
-                              token: try sc101Token(password)).encode()
+                              token: try SC101Token(password)).encode()
         let reply = try sendAndWait(pkt, to: ip, expectedCmd: SC101Command.putReply, alsoAccept: SC101Command.errorReply,
                                     seq: seq, timeout: timeout, retries: retries)
         return reply[0] == SC101Command.putReply
@@ -106,11 +106,11 @@ extension SC101Client {
             }
         }
         if let newAdminPassword {
-            let t = try sc101Token(newAdminPassword)
+            let t = try SC101Token(newAdminPassword)
             guard !t.isEmpty else { throw SC101Error.invalidArgument("the admin password cannot be empty") }
             r[0x85] = 1
-            r[0x87] = UInt8(t.count / 4)
-            for (i, b) in t.enumerated() { r[0x88 + i] = b }
+            r[0x87] = t.wordCount
+            for (i, b) in t.bytes.enumerated() { r[0x88 + i] = b }
         }
         if let m = standbyMinutes {
             guard m == 0 || (10...480).contains(m) else {
@@ -130,7 +130,7 @@ extension SC101Client {
         let payload = try Self.diskInfoPayload(label: label, newAdminPassword: newAdminPassword, standbyMinutes: standbyMinutes)
         let seq = nextSeq()
         var pkt = SC101Header(cmd: SC101Command.setDiskInfo, lenPower: 9, seq: seq, targetIP: ip, sector: 0,
-                              token: try sc101Token(adminPassword)).encode()
+                              token: try SC101Token(adminPassword)).encode()
         pkt.append(contentsOf: payload)
         let reply = try sendAndWait(pkt, to: rootIP, expectedCmd: SC101Command.putReply, alsoAccept: SC101Command.errorReply,
                                     seq: seq, timeout: timeout, retries: retries)
@@ -146,7 +146,7 @@ extension SC101Client {
         guard ipv4ToUInt32(rootIP) != nil, let vip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip") }
         let seq = nextSeq()
         let pkt = SC101Header(cmd: lock ? SC101Command.lockRecord : SC101Command.readRecord, lenPower: 0, seq: seq,
-                              targetIP: vip, sector: 0, token: try sc101Token(adminPassword)).encode()
+                              targetIP: vip, sector: 0, token: try SC101Token(adminPassword)).encode()
         let reply = try sendAndWait(pkt, to: rootIP, expectedCmd: SC101Command.recordReply, seq: seq, timeout: timeout, retries: retries)
         let at = replyPayloadOffset(reply)
         guard reply.count >= at + SC101VolumeRecord.size else { throw SC101Error.malformedReply("record reply is \(reply.count) bytes") }
@@ -171,7 +171,7 @@ extension SC101Client {
         }
         let seq = nextSeq()
         var pkt = SC101Header(cmd: SC101Command.writeRecord, lenPower: 9, seq: seq, targetIP: vip, sector: 0,
-                              token: try sc101Token(adminPassword)).encode()
+                              token: try SC101Token(adminPassword)).encode()
         pkt.append(contentsOf: record.raw)
         let reply = try sendAndWait(pkt, to: rootIP, expectedCmd: SC101Command.putReply, alsoAccept: SC101Command.errorReply,
                                     seq: seq, timeout: timeout, retries: retries)

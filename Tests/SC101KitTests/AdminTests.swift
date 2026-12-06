@@ -4,14 +4,22 @@ import XCTest
 /// Layouts verified against a real SC101 (firmware 4.23.0) on 2026-11-28.
 final class AdminTests: XCTestCase {
     func testTokenPadding() throws {
-        XCTAssertEqual(try sc101Token(""), [])
-        XCTAssertEqual(try sc101Token("leggi"), Array("leggi".utf8) + [0, 0, 0])
-        XCTAssertEqual(try sc101Token("password").count, 8)
-        XCTAssertThrowsError(try sc101Token(String(repeating: "x", count: 125)))
+        XCTAssertEqual(try SC101Token(""), .empty)
+        XCTAssertEqual(try SC101Token("").wordCount, 0)
+        let padded = try SC101Token("leggi")
+        XCTAssertEqual(padded.bytes, Array("leggi".utf8) + [0, 0, 0])
+        XCTAssertEqual(padded.wordCount, 2)
+        XCTAssertEqual(try SC101Token("password").bytes.count, 8)
+        XCTAssertEqual(try SC101Token("password").wordCount, 2)
+        let maxToken = try SC101Token(String(repeating: "x", count: SC101Token.maxBytes))
+        XCTAssertEqual(maxToken.wordCount, 31)
+        XCTAssertTrue(SC101Token.isValid(String(repeating: "x", count: SC101Token.maxBytes)))
+        XCTAssertFalse(SC101Token.isValid(String(repeating: "x", count: SC101Token.maxBytes + 1)))
+        XCTAssertThrowsError(try SC101Token(String(repeating: "x", count: SC101Token.maxBytes + 1)))
     }
 
     func testHeaderCarriesTokenInWords() throws {
-        let b = [UInt8](SC101Header(cmd: 0x26, lenPower: 0, seq: 1, targetIP: 0, sector: 0, token: try sc101Token("scrivi")).encode())
+        let b = [UInt8](SC101Header(cmd: 0x26, lenPower: 0, seq: 1, targetIP: 0, sector: 0, token: try SC101Token("scrivi")).encode())
         XCTAssertEqual(b.count, 36)
         XCTAssertEqual(b[0x1b], 2)
         XCTAssertEqual(Array(b[28..<34]), Array("scrivi".utf8))
@@ -44,8 +52,8 @@ final class AdminTests: XCTestCase {
         for (i, b) in "298d1aa1".utf8.enumerated() { raw[0x80 + i] = b }
         var r = try SC101VolumeRecord(raw: raw)
         r.name = "pwtest3"
-        r.readPassword = "leggi"
-        r.writePassword = "scrivi"
+        try r.setReadPassword("leggi")
+        try r.setWritePassword("scrivi")
         r.isShared = true
         XCTAssertEqual(r.raw[0xc3], 0xe2)
         XCTAssertEqual(r.raw[0x143], 2)
@@ -55,10 +63,21 @@ final class AdminTests: XCTestCase {
         XCTAssertEqual(r.volumeID, "298d1aa1")
         XCTAssertEqual(r.flags, SC101VolumeRecord.Flag.shared)
         XCTAssertEqual(r.raw[0x1d6], 0xff)
-        r.readPassword = ""
+        try r.setReadPassword("")
         XCTAssertEqual(r.raw[0xc3], 0xe0)
         XCTAssertTrue(r.raw[0xc4..<0x140].allSatisfy { $0 == 0 })
         r.isShared = false
         XCTAssertEqual(r.flags, 0)
+    }
+
+    func testVolumeRecordRejectsOverlongPasswords() throws {
+        var r = try SC101VolumeRecord(raw: [UInt8](repeating: 0, count: 512))
+        try r.setReadPassword("keep")
+        try r.setWritePassword("also")
+        let tooLong = String(repeating: "x", count: SC101Token.maxBytes + 1)
+        XCTAssertThrowsError(try r.setReadPassword(tooLong))
+        XCTAssertThrowsError(try r.setWritePassword(tooLong))
+        XCTAssertEqual(r.readPassword, "keep")
+        XCTAssertEqual(r.writePassword, "also")
     }
 }

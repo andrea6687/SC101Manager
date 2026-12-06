@@ -185,8 +185,8 @@ do {
         if cmd == "volset" {
             r = try client.updateVolumeRecord(rootIP: args[2], volumeIP: args[3], volumeID: r.volumeID, adminPassword: adminPassword) { rec in
                 if let n = options["name"] { rec.name = n }
-                if let p = options["read-password"] { rec.readPassword = p }
-                if let p = options["write-password"] { rec.writePassword = p }
+                if let p = options["read-password"] { try rec.setReadPassword(p) }
+                if let p = options["write-password"] { try rec.setWritePassword(p) }
                 if let sh = options["shared"] { rec.isShared = sh == "on" }
             }
             print("volume settings changed")

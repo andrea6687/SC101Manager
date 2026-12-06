@@ -122,7 +122,7 @@ extension SC101Client {
 
     /// Packet for SetAttributes (0x12), as ZSANAPI.dll's CreateSetAttributesPacket builds it:
     /// header, the partition's write token, then the 16-byte attribute block (record bytes 0x1d0…0x1df).
-    public static func setAttributesPacket(seq: UInt16, token: [UInt8], attributes: [UInt8]) throws -> Data {
+    public static func setAttributesPacket(seq: UInt16, token: SC101Token = .empty, attributes: [UInt8]) throws -> Data {
         guard attributes.count == 16 else { throw SC101Error.invalidArgument("attribute block must be 16 bytes") }
         let flags = attributes[0xe]
         guard !(flags & SC101VolumeRecord.Flag.owned != 0 && flags & SC101VolumeRecord.Flag.shared != 0) else {
@@ -138,7 +138,7 @@ extension SC101Client {
     public func setAttributes(partitionIP: String, writePassword: String, attributes: [UInt8],
                               timeout: TimeInterval = 1.5, retries: Int = 2) throws {
         let seq = nextSeq()
-        let pkt = try Self.setAttributesPacket(seq: seq, token: try sc101Token(writePassword), attributes: attributes)
+        let pkt = try Self.setAttributesPacket(seq: seq, token: try SC101Token(writePassword), attributes: attributes)
         let reply = try sendAndWait(pkt, to: partitionIP, expectedCmd: SC101Command.putReply, alsoAccept: SC101Command.errorReply,
                                     seq: seq, timeout: timeout, retries: retries)
         guard reply[0] == SC101Command.putReply else { throw SC101Error.invalidArgument("the device refused the attributes (wrong write password?)") }

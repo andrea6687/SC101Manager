@@ -348,8 +348,8 @@ final class DeviceStore: ObservableObject {
             for part in parts {
                 try client.updateVolumeRecord(rootIP: rootIP, volumeIP: part.ip, volumeID: part.id, adminPassword: admin) { r in
                     r.name = name
-                    r.readPassword = readPassword
-                    r.writePassword = writePassword
+                    try r.setReadPassword(readPassword)
+                    try r.setWritePassword(writePassword)
                     r.isShared = shared
                 }
             }

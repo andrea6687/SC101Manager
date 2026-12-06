@@ -2,15 +2,16 @@ import XCTest
 @testable import SC101Kit
 
 final class WireTests: XCTestCase {
-    func testRemoveVolumePacket() {
+    func testRemoveVolumePacket() throws {
         let p = [UInt8](SC101Client.removeVolumePacket())
         XCTAssertEqual(p.count, 28)
         XCTAssertEqual(p[0], 0x0c)
         XCTAssertTrue(p[1...].allSatisfy { $0 == 0 })
-        let t = [UInt8](SC101Client.removeVolumePacket(token: [1, 2, 3, 4, 5, 6, 7, 8]))
+        let tok = try SC101Token("abcdefgh")
+        let t = [UInt8](SC101Client.removeVolumePacket(token: tok))
         XCTAssertEqual(t.count, 36)
         XCTAssertEqual(t[27], 2)
-        XCTAssertEqual(Array(t[28...]), [1, 2, 3, 4, 5, 6, 7, 8])
+        XCTAssertEqual(Array(t[28...]), tok.bytes)
     }
 
     func testHeaderLayout() {
