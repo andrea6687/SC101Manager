@@ -64,13 +64,13 @@ final class CompositeTests: XCTestCase {
     func testSetAttributesPacket() throws {
         var attrs = SC101Client.defaultAttributes
         attrs[0xe] = SC101VolumeRecord.Flag.moreSpans
-        let b = [UInt8](try SC101Client.setAttributesPacket(seq: 7, token: try sc101Token("pw"), attributes: attrs))
+        let b = [UInt8](try SC101Client.setAttributesPacket(seq: 7, token: try SC101Token("pw"), attributes: attrs))
         XCTAssertEqual(b.count, 28 + 4 + 16)
         XCTAssertEqual(b[0], 0x12)
         XCTAssertEqual(b[0x1b] & 0x1f, 1)
         XCTAssertEqual(Array(b[32...]), attrs)
         attrs[0xe] = SC101VolumeRecord.Flag.owned | SC101VolumeRecord.Flag.shared
-        XCTAssertThrowsError(try SC101Client.setAttributesPacket(seq: 7, token: [], attributes: attrs))
+        XCTAssertThrowsError(try SC101Client.setAttributesPacket(seq: 7, token: .empty, attributes: attrs))
     }
 
     func testCRC32() {

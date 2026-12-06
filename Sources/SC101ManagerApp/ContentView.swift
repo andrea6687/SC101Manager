@@ -372,7 +372,7 @@ struct PasswordFields: View {
     @Binding var readPassword: String
     @Binding var writePassword: String
 
-    static func valid(_ p: String) -> Bool { Array(p.utf8).count <= 124 }
+    static func valid(_ p: String) -> Bool { SC101Token.isValid(p) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

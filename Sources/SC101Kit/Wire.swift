@@ -34,13 +34,30 @@ public enum SC101Command {
     public static let setDiskInfo: UInt8 = 0x28
 }
 
-/// A PSAN password as sent on the wire: its UTF-8 bytes, zero-padded to a multiple of 4, at most
-/// 124 bytes (31 four-byte words; the length travels in words in 5 bits).
-public func sc101Token(_ password: String) throws -> [UInt8] {
-    var t = Array(password.utf8)
-    guard t.count <= 124 else { throw SC101Error.invalidArgument("password longer than 124 bytes") }
-    while t.count % 4 != 0 { t.append(0) }
-    return t
+/// A validated PSAN password token: UTF-8 bytes zero-padded to a multiple of 4, at most
+/// `maxBytes` bytes (31 four-byte words; the wire length travels in 5 bits as a word count).
+public struct SC101Token: Sendable, Equatable {
+    public static let maxBytes = 124
+    public static let empty = SC101Token()
+
+    public let bytes: [UInt8]
+    public var wordCount: UInt8 { UInt8(bytes.count / 4) }
+    public var isEmpty: Bool { bytes.isEmpty }
+
+    private init() { self.bytes = [] }
+
+    public init(_ password: String) throws {
+        var t = Array(password.utf8)
+        guard t.count <= Self.maxBytes else {
+            throw SC101Error.invalidArgument("password longer than \(Self.maxBytes) bytes")
+        }
+        while t.count % 4 != 0 { t.append(0) }
+        self.bytes = t
+    }
+
+    public static func isValid(_ password: String) -> Bool {
+        password.utf8.count <= maxBytes
+    }
 }
 
 /// Offset of the payload in a reply: the device echoes the request's token right after the header.
@@ -75,11 +92,11 @@ struct SC101Header {
     var sector: UInt64
     var info: UInt8
     /// Password token sent right after the header; byte 27 then carries its length in 4-byte words.
-    var token: [UInt8] = []
+    var token: SC101Token = .empty
 
     static let size = 28
 
-    init(cmd: UInt8, lenPower: UInt8, seq: UInt16, targetIP: UInt32, sector: UInt64, info: UInt8 = 0, token: [UInt8] = []) {
+    init(cmd: UInt8, lenPower: UInt8, seq: UInt16, targetIP: UInt32, sector: UInt64, info: UInt8 = 0, token: SC101Token = .empty) {
         self.cmd = cmd; self.lenPower = lenPower; self.seq = seq; self.targetIP = targetIP
         self.sector = sector; self.info = info; self.token = token
     }
@@ -103,8 +120,8 @@ struct SC101Header {
         b[24] = UInt8((lowSector >> 8) & 0xff)
         b[25] = UInt8(lowSector & 0xff)
         b[26] = 0
-        b[27] = token.isEmpty ? info : (info & 0xe0) | UInt8((token.count / 4) & 0x1f)
-        return Data(b + token)
+        b[27] = token.isEmpty ? info : (info & 0xe0) | token.wordCount
+        return Data(b + token.bytes)
     }
 }
 

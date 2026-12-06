@@ -186,7 +186,7 @@ public final class SC101Client: @unchecked Sendable {
         guard volumeID.utf8.count <= 63 else { throw SC101Error.invalidArgument("unique name too long") }
         guard let ip = ipv4ToUInt32(rootIP) else { throw SC101Error.invalidArgument("bad ip \(rootIP)") }
 
-        let readToken = try sc101Token(readPassword), writeToken = try sc101Token(writePassword)
+        let readToken = try SC101Token(readPassword), writeToken = try SC101Token(writePassword)
         let log2MB = Int(log2(Double(sizeMB)))
         let sectors: UInt64 = 1 << (log2MB + 11) // 2^(log2(MB)+11) 512-byte sectors == power-of-two MB
 
@@ -194,11 +194,10 @@ public final class SC101Client: @unchecked Sendable {
         for (i, byte) in Array(volumeID.utf8.prefix(64)).enumerated() { payload[i] = byte }
         let sectorBytes = withUnsafeBytes(of: sectors.bigEndian) { Array($0) } // 8 bytes; low 6 used
         for i in 0..<6 { payload[0x40 + i] = sectorBytes[2 + i] }
-        // Token lengths are in 4-byte words (verified 2026-11-28; a byte count is refused with 0x05).
-        payload[0x5c] = UInt8(readToken.count / 4)
-        for (i, byte) in readToken.enumerated() { payload[0x5d + i] = byte }
-        payload[0xdd] = UInt8(writeToken.count / 4)
-        for (i, byte) in writeToken.enumerated() { payload[0xde + i] = byte }
+        payload[0x5c] = readToken.wordCount
+        for (i, byte) in readToken.bytes.enumerated() { payload[0x5d + i] = byte }
+        payload[0xdd] = writeToken.wordCount
+        for (i, byte) in writeToken.bytes.enumerated() { payload[0xde + i] = byte }
         for (i, byte) in Array(name.utf8.prefix(64)).enumerated() { payload[0x15e + i] = byte }
 
         let seq = nextSeq()
@@ -219,7 +218,7 @@ public final class SC101Client: @unchecked Sendable {
     /// Packet that deletes a volume, as built by Zetera z-scan.exe `removePartition` (fcn 0x40ae30 / 0x404080):
     /// a bare 28-byte header, cmd 0x0c, everything else zero, info low 5 bits = token length / 4,
     /// followed by the volume's write token (empty when the volume has no password).
-    public static func removeVolumePacket(token: [UInt8] = []) -> Data {
+    public static func removeVolumePacket(token: SC101Token = .empty) -> Data {
         SC101Header(cmd: SC101Command.removeVolume, lenPower: 0, seq: 0, targetIP: 0, sector: 0, token: token).encode()
     }
 
@@ -228,7 +227,7 @@ public final class SC101Client: @unchecked Sendable {
     /// Verified 2026-11-27: deleted the 1 GiB test volume, acked at once.
     public func deleteVolume(volumeIP: String, writePassword: String = "") throws {
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
-        let pkt = Self.removeVolumePacket(token: try sc101Token(writePassword))
+        let pkt = Self.removeVolumePacket(token: try SC101Token(writePassword))
         let sock = try UDPSocket(boundInterface: interfaceName, port: 0, broadcast: false)
         defer { sock.close() }
         var sawError = false
@@ -271,7 +270,7 @@ public final class SC101Client: @unchecked Sendable {
         guard sectorCount > 0 else { return Data() }
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
 
-        let token = try sc101Token(password)
+        let token = try SC101Token(password)
         let chunks = splitIntoPowerOfTwoChunks(start: startSector, count: sectorCount, maxSectors: maxChunkSectors)
         var results = [UInt64: Data](minimumCapacity: chunks.count)
 
@@ -349,7 +348,7 @@ public final class SC101Client: @unchecked Sendable {
         guard !data.isEmpty else { return }
         guard let ip = ipv4ToUInt32(volumeIP) else { throw SC101Error.invalidArgument("bad ip \(volumeIP)") }
 
-        let token = try sc101Token(password)
+        let token = try SC101Token(password)
         let bytes = [UInt8](data)
         let totalSectors = UInt64(bytes.count / 512)
         let chunks = splitIntoPowerOfTwoChunks(start: startSector, count: totalSectors, maxSectors: maxChunkSectors)
