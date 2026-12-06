@@ -150,16 +150,27 @@ public final class SC101Client: @unchecked Sendable {
         throw SC101Error.notFound("volume \(volumeID) did not resolve")
     }
 
-    /// Lists every volume on a root, each resolved to its current IP.
-    public func listVolumes(rootIP: String) throws -> [(info: VolumeInfo, ip: String?)] {
-        let disk = try getDiskInfo(rootIP: rootIP)
-        var out: [(VolumeInfo, String?)] = []
-        for i in 1...max(disk.volumeCount, 0) where disk.volumeCount > 0 {
+    /// 1-based volume indices for `count` volumes; half-open so `count <= 0` is safely empty.
+    static func volumeIndices(count: Int) -> Range<Int> {
+        1..<(max(count, 0) + 1)
+    }
+
+    /// Lists `count` volumes on a root (1-based indices), each resolved to its current IP.
+    /// Use this overload when `getDiskInfo(rootIP:)` has already been fetched.
+    public func listVolumes(rootIP: String, count: Int) throws -> [(info: VolumeInfo, ip: String?)] {
+        var out: [(info: VolumeInfo, ip: String?)] = []
+        for i in Self.volumeIndices(count: count) {
             let v = try getVolumeInfo(rootIP: rootIP, index: i)
             let ip = try? resolveVolume(volumeID: v.volumeID)
             out.append((v, ip))
         }
         return out
+    }
+
+    /// Lists every volume on a root, each resolved to its current IP.
+    public func listVolumes(rootIP: String) throws -> [(info: VolumeInfo, ip: String?)] {
+        let disk = try getDiskInfo(rootIP: rootIP)
+        return try listVolumes(rootIP: rootIP, count: disk.volumeCount)
     }
 
     // MARK: - Create volume

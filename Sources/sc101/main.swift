@@ -93,13 +93,9 @@ do {
         let disk = try client.getDiskInfo(rootIP: ip)
         print("root \(ip)  firmware \(disk.firmwareVersion)")
         print(String(format: "  total %.2f GB   free %.2f GB   volumes %d", Double(disk.totalBytes) / 1e9, Double(disk.freeBytes) / 1e9, disk.volumeCount))
-        if disk.volumeCount > 0 {
-            for i in 1...disk.volumeCount {
-                let v = try client.getVolumeInfo(rootIP: ip, index: i)
-                let resolved = try? client.resolveVolume(volumeID: v.volumeID)
-                print(String(format: "  vol %d: '%@'  %.2f GiB  id %@  -> %@",
-                             i, v.label, Double(v.sizeBytes) / pow(2, 30), v.volumeID, resolved ?? "not resolved"))
-            }
+        for (v, resolved) in try client.listVolumes(rootIP: ip, count: disk.volumeCount) {
+            print(String(format: "  vol %d: '%@'  %.2f GiB  id %@  -> %@",
+                         v.index, v.label, Double(v.sizeBytes) / pow(2, 30), v.volumeID, resolved ?? "not resolved"))
         }
 
     case "create":

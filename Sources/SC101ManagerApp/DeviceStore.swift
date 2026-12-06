@@ -72,14 +72,7 @@ final class DeviceStore: ObservableObject {
                     return
                 }
                 let disk = try client.getDiskInfo(rootIP: root.ip)
-                var parts: [(info: SC101Client.VolumeInfo, ip: String?)] = []
-                if disk.volumeCount > 0 {
-                    for i in 1...disk.volumeCount {
-                        let v = try client.getVolumeInfo(rootIP: root.ip, index: i)
-                        let ip = try? client.resolveVolume(volumeID: v.volumeID)
-                        parts.append((v, ip))
-                    }
-                }
+                let parts = try client.listVolumes(rootIP: root.ip, count: disk.volumeCount)
                 // Spanned and mirrored volumes are several partitions: show each volume once, with its total size.
                 let logical = SC101Volume.group(parts)
                 let vols: [(SC101Client.VolumeInfo, String?)] = logical.map { ($0.info, $0.ip) }
