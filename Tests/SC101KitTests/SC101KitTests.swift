@@ -61,6 +61,17 @@ final class WireTests: XCTestCase {
         XCTAssertEqual(c.map(\.sectors), [8, 8, 4, 1])
         XCTAssertEqual(c.map(\.sector), [10, 18, 26, 30])
     }
+
+    func testListVolumesEmptyDiskDoesNotCrash() throws {
+        XCTAssertEqual(Array(SC101Client.volumeIndices(count: 0)), [])
+        XCTAssertEqual(Array(SC101Client.volumeIndices(count: -3)), [])
+        XCTAssertEqual(Array(SC101Client.volumeIndices(count: 1)), [1])
+        XCTAssertEqual(Array(SC101Client.volumeIndices(count: 3)), [1, 2, 3])
+
+        let client = SC101Client(interfaceName: "lo0")
+        XCTAssertTrue(try client.listVolumes(rootIP: "192.0.2.1", count: 0).isEmpty)
+        XCTAssertTrue(try client.listVolumes(rootIP: "192.0.2.1", count: -1).isEmpty)
+    }
 }
 
 /// Live tests against the real device. Run with SC101_LIVE=1.
