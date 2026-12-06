@@ -1,4 +1,9 @@
 import XCTest
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 @testable import SC101Kit
 
 final class WireTests: XCTestCase {
@@ -60,6 +65,28 @@ final class WireTests: XCTestCase {
         let c = splitIntoPowerOfTwoChunks(start: 10, count: 21, maxSectors: 8)
         XCTAssertEqual(c.map(\.sectors), [8, 8, 4, 1])
         XCTAssertEqual(c.map(\.sector), [10, 18, 26, 30])
+    }
+
+    func testUDPSocketCloseAndDeinitDoNotDoubleCloseFD() throws {
+        var sock: UDPSocket? = try UDPSocket(boundInterface: nil)
+        sock?.close()
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&fds), 0)
+        defer {
+            if fds[0] >= 0 { close(fds[0]) }
+            if fds[1] >= 0 { close(fds[1]) }
+        }
+        sock?.close()
+        sock = nil
+        XCTAssertNotEqual(fcntl(fds[0], F_GETFD), -1, "UDPSocket double-closed a recycled file descriptor")
+        XCTAssertNotEqual(fcntl(fds[1], F_GETFD), -1, "UDPSocket double-closed a recycled file descriptor")
+    }
+
+    func testUDPSocketRejectsIOAfterClose() throws {
+        let sock = try UDPSocket(boundInterface: nil)
+        sock.close()
+        XCTAssertThrowsError(try sock.send(Data([0]), to: "127.0.0.1", port: 9))
+        XCTAssertThrowsError(try sock.receive(timeout: 0.01))
     }
 }
 

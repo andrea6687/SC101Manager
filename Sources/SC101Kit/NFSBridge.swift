@@ -58,7 +58,8 @@ public final class NFSBridge: @unchecked Sendable {
     public static let fileName = "volume.img"
     public private(set) var port: UInt16 = 0
 
-    private var listenFD: Int32 = -1
+    private var listenFD: OwnedFD?
+    private let listenLock = NSLock()
     private let writeLock = NSLock()
     private let ioSlots = DispatchSemaphore(value: 8)
     private let startTime = UInt32(Date().timeIntervalSince1970)
@@ -94,6 +95,7 @@ public final class NFSBridge: @unchecked Sendable {
     public func start(port requested: UInt16 = 0) throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw SC101Error.socketError("socket: \(String(cString: strerror(errno)))") }
+        let owned = OwnedFD(fd)
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_in()
@@ -102,24 +104,35 @@ public final class NFSBridge: @unchecked Sendable {
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")
         let rc = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         guard rc == 0, listen(fd, 16) == 0 else {
-            Darwin.close(fd)
             throw SC101Error.socketError("bind/listen: \(String(cString: strerror(errno)))")
         }
         var bound = sockaddr_in(); var len = socklen_t(MemoryLayout<sockaddr_in>.size)
         _ = withUnsafeMutablePointer(to: &bound) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
         port = UInt16(bigEndian: bound.sin_port)
-        listenFD = fd
-        let t = Thread { [weak self] in self?.acceptLoop(fd) }
+        listenLock.lock()
+        let previous = listenFD
+        listenFD = owned
+        listenLock.unlock()
+        previous?.close { shutdown($0, SHUT_RDWR) }
+        let t = Thread { [weak self] in self?.acceptLoop(owned) }
         t.name = "sc101-nfs-accept"
         t.start()
     }
 
     public func stop() {
-        if listenFD >= 0 { shutdown(listenFD, SHUT_RDWR); Darwin.close(listenFD); listenFD = -1 }
+        listenLock.lock()
+        let owned = listenFD
+        listenFD = nil
+        listenLock.unlock()
+        owned?.close { shutdown($0, SHUT_RDWR) }
     }
 
-    private func acceptLoop(_ fd: Int32) {
+    deinit { stop() }
+
+    private func acceptLoop(_ owned: OwnedFD) {
         while true {
+            let fd = owned.raw
+            guard fd >= 0 else { return }
             let c = accept(fd, nil, nil)
             if c < 0 { if errno == EINTR { continue }; return }
             var one: Int32 = 1
