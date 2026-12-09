@@ -88,7 +88,7 @@ SC101 Manager non raccoglie nulla e non invia nulla su internet. Parla solo con 
 
 ## Note
 
-Strumento non ufficiale, non affiliato né approvato da Netgear o Zetera. Netgear e SC101 sono marchi dei rispettivi proprietari. Il protocollo è stato reimplementato da zero osservando il dispositivo; non usa codice di altri progetti SC101. Usalo a tuo rischio e tieni dei backup: l'SC101 è un hardware vecchio.
+Strumento non ufficiale, non affiliato né approvato da Netgear o Zetera. Netgear e SC101 sono marchi dei rispettivi proprietari. Il protocollo è stato reimplementato in modo indipendente osservando il traffico di rete e analizzando gli strumenti originali Zetera a fini di interoperabilità; nessun codice è stato copiato da quegli strumenti né da altri progetti. Usalo a tuo rischio e tieni dei backup: l'SC101 è un hardware vecchio.
 
 ## Licenza
 

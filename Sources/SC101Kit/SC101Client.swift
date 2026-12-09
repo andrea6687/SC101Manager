@@ -216,7 +216,7 @@ public final class SC101Client: @unchecked Sendable {
         }
     }
 
-    /// Packet that deletes a volume, as built by Zetera z-scan.exe `removePartition` (fcn 0x40ae30 / 0x404080):
+    /// Packet that deletes a volume, matching Zetera z-scan.exe `removePartition`:
     /// a bare 28-byte header, cmd 0x0c, everything else zero, info low 5 bits = token length / 4,
     /// followed by the volume's write token (empty when the volume has no password).
     public static func removeVolumePacket(token: [UInt8] = []) -> Data {
