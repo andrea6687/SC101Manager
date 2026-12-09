@@ -154,7 +154,7 @@ From Zetera `z-scan.exe` `removePartition`: a bare 28-byte header, command `0x0c
 
 ## Notes
 
-Unofficial tool, not affiliated with or endorsed by Netgear or Zetera. Netgear and SC101 are trademarks of their owners. The protocol was reimplemented from scratch from observed behavior; no code from other SC101 projects is used. Use it at your own risk and keep backups: the SC101 is old hardware.
+Unofficial tool, not affiliated with or endorsed by Netgear or Zetera. Netgear and SC101 are trademarks of their owners. The protocol was independently reimplemented by observing network traffic and analyzing the original Zetera tools for interoperability; no code was copied from those tools or from other projects. Use it at your own risk and keep backups: the SC101 is old hardware.
 
 ## License
 
