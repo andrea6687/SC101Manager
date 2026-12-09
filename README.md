@@ -1,5 +1,7 @@
 # SC101 Manager
 
+> ⚠️ **Alpha software.** Experimental and in early development: it may contain bugs and cause data loss. Use it at your own risk and always back up first. Provided "as is", without warranty of any kind (see [LICENSE](LICENSE)).
+
 🇮🇹 [Versione italiana](README.it.md)
 
 **Use your old Netgear SC101 on a modern Mac, as a normal disk in Finder.**
